@@ -16,7 +16,7 @@ dependencies = [
     "orjson>=3.10.0",
     "pydantic>=2.8.0",
     "pydantic-settings>=2.4.0",
-    "duckdb>=1.1.0",
+    "duckdb>=2.0.0",
 ]
 
 [dependency-groups]
