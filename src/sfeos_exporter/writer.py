@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shutil
+import time
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import AsyncIterator
 
 import duckdb
 import orjson
@@ -17,6 +20,18 @@ FORMAT_DETAILS = {
     "ndjson": ("ndjson", "application/ndjson"),
 }
 
+_ARTIFACT_RE = re.compile(r"^\.?([a-f0-9]{64})(\..+)$")
+_ARTIFACT_SUFFIXES = {
+    ".parquet",
+    ".fgb",
+    ".ndjson",
+    ".parquet.tmp",
+    ".fgb.tmp",
+    ".ndjson.tmp",
+    ".tmp.fgb",
+    ".stage.ndjson",
+}
+
 
 class ExportWriter:
     def __init__(self, settings: Settings):
@@ -26,6 +41,29 @@ class ExportWriter:
         validate_query_hash(query_hash)
         ext, _ = FORMAT_DETAILS[fmt]
         return safe_export_path(self.settings.export_dir, f"{query_hash}.{ext}")
+
+    def cleanup_stale_files(self, ttl_secs: int, active_hashes: set[str]) -> int:
+        cutoff = time.time() - ttl_secs
+        removed = 0
+        for path in Path(self.settings.export_dir).iterdir():
+            match = _ARTIFACT_RE.match(path.name)
+            if not match or match.group(2) not in _ARTIFACT_SUFFIXES:
+                continue
+            if match.group(1) in active_hashes:
+                continue
+            try:
+                if path.stat().st_mtime > cutoff:
+                    continue
+                if path.is_dir():
+                    shutil.rmtree(path)
+                elif path.is_file():
+                    path.unlink()
+                else:
+                    continue
+                removed += 1
+            except OSError:
+                continue
+        return removed
 
     async def write(
         self,
@@ -76,25 +114,39 @@ class ExportWriter:
             if tmp.exists() and not out.exists():
                 tmp.unlink()
 
+    @staticmethod
+    def _sql_path(path: Path) -> str:
+        return "'" + path.as_posix().replace("'", "''") + "'"
+
     def _build_parquet(self, stage: Path, tmp: Path) -> None:
         tmp.parent.mkdir(parents=True, exist_ok=True)
         duck_tmp = safe_export_path(self.settings.export_dir, ".duckdb_tmp")
         duck_tmp.mkdir(parents=True, exist_ok=True)
         con = duckdb.connect()
         try:
+            con.execute("INSTALL spatial")
+            con.execute("LOAD spatial")
             con.execute(f"SET threads={int(self.settings.duckdb_threads)}")
             con.execute(f"SET memory_limit='{self.settings.duckdb_memory_limit}'")
-            con.execute(f"SET temp_directory='{duck_tmp.as_posix()}'")
+            con.execute(f"SET temp_directory={self._sql_path(duck_tmp)}")
             con.execute(
-                "COPY (SELECT * FROM read_ndjson_auto(?)) TO ? (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)",
-                [stage.as_posix(), tmp.as_posix()],
+                f"""
+                COPY (
+                    SELECT
+                        CASE WHEN geometry IS NULL THEN NULL
+                            ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry,
+                        * EXCLUDE (geometry)
+                    FROM read_ndjson_auto(?)
+                ) TO {self._sql_path(tmp)} (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)
+                """,
+                [stage.as_posix()],
             )
         finally:
             con.close()
 
     async def _write_fgb(self, query_hash: str, docs: AsyncIterator[dict]) -> tuple[Path, int]:
         out = self.output_path(query_hash, "fgb")
-        tmp = Path(f"{out}.tmp")
+        tmp = out.with_name(f".{query_hash}.tmp.fgb")
         stage = safe_export_path(self.settings.export_dir, f".{query_hash}.stage.ndjson")
         count = 0
 
@@ -105,31 +157,36 @@ class ExportWriter:
 
         try:
             await asyncio.to_thread(self._build_fgb, stage, tmp)
+            if not tmp.is_file():
+                raise OSError("FGB build produced no output file")
             os.replace(tmp, out)
             return out, count
         finally:
             if stage.exists():
                 stage.unlink()
-            if tmp.exists() and not out.exists():
+            if tmp.is_file() and not out.exists():
                 tmp.unlink()
 
     def _build_fgb(self, stage: Path, tmp: Path) -> None:
         con = duckdb.connect()
         try:
+            con.execute("INSTALL spatial")
             con.execute("LOAD spatial")
             con.execute(
-                """
+                f"""
                 COPY (
                     SELECT
                         id,
-                        CASE WHEN geometry IS NULL THEN NULL ELSE ST_GeomFromGeoJSON(CAST(geometry AS VARCHAR)) END AS geometry,
-                        CAST(assets AS VARCHAR) AS assets_json,
-                        CAST(links AS VARCHAR) AS links_json,
+                        CASE WHEN geometry IS NULL THEN NULL
+                            ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry,
+                        to_json(assets) AS assets_json,
+                        to_json(links) AS links_json,
                         * EXCLUDE (id, geometry, assets, links)
                     FROM read_ndjson_auto(?)
-                ) TO ? WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX=YES')
+                ) TO {self._sql_path(tmp)}
+                    WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX=YES')
                 """,
-                [stage.as_posix(), tmp.as_posix()],
+                [stage.as_posix()],
             )
         finally:
             con.close()

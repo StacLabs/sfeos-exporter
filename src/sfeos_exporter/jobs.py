@@ -53,7 +53,12 @@ class JobRegistry:
             job = self._jobs[query_hash]
             job.status.state = "failed"
             job.status.error = ErrorEnvelope(code=code, message=message)
+            job.status.expires_at = datetime.now(UTC) + timedelta(seconds=self.ttl_secs)
             job.done_event.set()
+
+    async def active_hashes(self) -> set[str]:
+        async with self._lock:
+            return {key for key, job in self._jobs.items() if job.status.state in {"queued", "running"}}
 
     async def queued_or_running_count(self) -> int:
         async with self._lock:

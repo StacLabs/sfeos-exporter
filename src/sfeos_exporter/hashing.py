@@ -4,7 +4,6 @@ from typing import Any
 
 import orjson
 
-
 _SORTED_STRING_LIST_FIELDS = {
     ("indices",),
     ("fields", "include"),

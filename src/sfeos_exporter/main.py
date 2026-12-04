@@ -16,6 +16,8 @@ from .range_static import FILENAME_RE, serve_export_file
 from .security import QUERY_HASH_RE, validate_query_hash
 from .writer import FORMAT_DETAILS, ExportWriter
 
+_EXPORT_TASKS: set[asyncio.Task] = set()
+
 
 async def _run_export(
     registry: JobRegistry,
@@ -68,8 +70,10 @@ def _build_status(
     )
 
 
-async def _cached_status_if_fresh(writer: ExportWriter, req: ExportRequest, ttl_secs: int) -> ExportJobStatus | None:
-    out = writer.output_path(req.query_hash, req.format)
+async def _cached_status_if_fresh(
+    writer: ExportWriter, query_hash: str, fmt: str, ttl_secs: int
+) -> ExportJobStatus | None:
+    out = writer.output_path(query_hash, fmt)
     if not out.exists():
         return None
 
@@ -78,8 +82,8 @@ async def _cached_status_if_fresh(writer: ExportWriter, req: ExportRequest, ttl_
         return None
 
     status = _build_status(
-        query_hash=req.query_hash,
-        fmt=req.format,
+        query_hash=query_hash,
+        fmt=fmt,
         state="ready",
         estimated_items=None,
         ttl_secs=ttl_secs,
@@ -94,8 +98,9 @@ async def _cached_status_if_fresh(writer: ExportWriter, req: ExportRequest, ttl_
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = Settings()
-    Path(settings.export_dir).mkdir(parents=True, exist_ok=True)
-    Path(settings.export_dir, ".duckdb_tmp").mkdir(parents=True, exist_ok=True)
+    export_dir = Path(settings.export_dir)
+    await asyncio.to_thread(export_dir.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread(Path(export_dir, ".duckdb_tmp").mkdir, parents=True, exist_ok=True)
 
     db = DBClient(settings)
     await db.detect_flavor()
@@ -109,6 +114,12 @@ async def lifespan(app: FastAPI):
         while True:
             await asyncio.sleep(30)
             await app.state.registry.cleanup_expired()
+            active = await app.state.registry.active_hashes()
+            await asyncio.to_thread(
+                app.state.writer.cleanup_stale_files,
+                settings.export_ttl_secs,
+                active,
+            )
 
     cleaner_task = asyncio.create_task(cleaner())
 
@@ -120,7 +131,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="stac-es-os-exporter", lifespan=lifespan)
+    app = FastAPI(title="sfeos-exporter", lifespan=lifespan)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -152,7 +163,7 @@ def create_app() -> FastAPI:
                 )
 
         effective_max_items = min(req.max_items, settings.export_max_items)
-        cached = await _cached_status_if_fresh(writer, req, settings.export_ttl_secs)
+        cached = await _cached_status_if_fresh(writer, req.query_hash, req.format, settings.export_ttl_secs)
         if cached:
             return cached
 
@@ -187,7 +198,9 @@ def create_app() -> FastAPI:
             status = _build_status(req.query_hash, req.format, "queued", count, settings.export_ttl_secs)
             job, created = await registry.get_or_create(status)
             if created:
-                asyncio.create_task(_run_export(registry, writer, db, req, effective_max_items))
+                task = asyncio.create_task(_run_export(registry, writer, db, req, effective_max_items))
+                _EXPORT_TASKS.add(task)
+                task.add_done_callback(_EXPORT_TASKS.discard)
 
         if req.wait_secs > 0:
             try:
@@ -223,21 +236,16 @@ def create_app() -> FastAPI:
             return job.status
 
         for fmt in FORMAT_DETAILS:
-            req = ExportRequest(
-                query_hash=query_hash,
-                format=fmt,
-                indices=["*"],
-                query={"match_all": {}},
-                max_items=settings.export_max_items,
-            )
-            cached = await _cached_status_if_fresh(writer, req, settings.export_ttl_secs)
+            cached = await _cached_status_if_fresh(writer, query_hash, fmt, settings.export_ttl_secs)
             if cached:
                 return cached
 
         raise HTTPException(status_code=404, detail="Not found")
 
     @app.get("/exports/{query_hash}/status", response_model=ExportJobStatus)
-    async def public_status(query_hash: str, response: Response, redirect: bool = Query(default=False)) -> ExportJobStatus:
+    async def public_status(
+        query_hash: str, response: Response, redirect: bool = Query(default=False)
+    ) -> ExportJobStatus:
         status = await get_export_status(query_hash)
         if status.state in {"queued", "running"}:
             response.headers["Retry-After"] = "5"

@@ -2,8 +2,10 @@ import hashlib
 import tempfile
 from pathlib import Path
 
+import duckdb
+import orjson
+import pytest
 from fastapi.testclient import TestClient
-
 
 SAMPLE_DOC = {
     "type": "Feature",
@@ -31,18 +33,44 @@ def _payload(fmt: str, query_hash: str):
             "strip_link_rels": ["self", "root", "parent", "collection"],
         },
         "max_items": 100,
-        "wait_secs": 5,
+        "wait_secs": 30,
     }
 
 
-def test_export_and_range(monkeypatch):
+def _verify_export(export_dir: str, filename: str, fmt: str) -> None:
+    if fmt == "ndjson":
+        doc = orjson.loads(Path(export_dir, filename).read_bytes().splitlines()[0])
+        assert doc["id"] == "item-1"
+        return
+
+    con = duckdb.connect()
+    try:
+        con.execute("LOAD spatial")
+        if fmt == "parquet":
+            keys = {
+                row[0]
+                for row in con.execute(f"SELECT key FROM parquet_kv_metadata('{export_dir}/{filename}')").fetchall()
+            }
+            assert b"geo" in keys
+        elif fmt == "fgb":
+            cols = {
+                row[0] for row in con.execute(f"DESCRIBE SELECT * FROM ST_Read('{export_dir}/{filename}')").fetchall()
+            }
+            assert "properties.datetime" in cols
+            assert "geom" in cols
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("fmt", ["parquet", "fgb", "ndjson"])
+def test_export_and_range(monkeypatch, fmt):
     with tempfile.TemporaryDirectory() as tmp:
         monkeypatch.setenv("EXPORT_DIR", tmp)
         monkeypatch.setenv("VERIFY_QUERY_HASH", "true")
         monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
 
-        from stac_exporter.hashing import compute_query_hash
-        from stac_exporter.main import create_app
+        from sfeos_exporter.hashing import compute_query_hash
+        from sfeos_exporter.main import create_app
 
         app = create_app()
 
@@ -56,7 +84,7 @@ def test_export_and_range(monkeypatch):
             app.state.db.count = fake_count
             app.state.db.iterate_sources = fake_iterate
 
-            payload = _payload("parquet", "")
+            payload = _payload(fmt, "")
             payload["query_hash"] = compute_query_hash(payload)
 
             res = client.post("/internal/v1/exports", json=payload)
@@ -75,6 +103,8 @@ def test_export_and_range(monkeypatch):
             assert ranged.headers["content-range"].startswith("bytes 0-31/")
             assert len(ranged.content) == 32
 
+            _verify_export(tmp, path.rsplit("/", 1)[-1], fmt)
+
 
 def test_hash_mismatch(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:
@@ -82,7 +112,7 @@ def test_hash_mismatch(monkeypatch):
         monkeypatch.setenv("VERIFY_QUERY_HASH", "true")
         monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
 
-        from stac_exporter.main import create_app
+        from sfeos_exporter.main import create_app
 
         app = create_app()
         with TestClient(app) as client:

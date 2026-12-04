@@ -1,4 +1,4 @@
-from stac_exporter.hashing import canonical_hash_string, compute_query_hash
+from sfeos_exporter.hashing import canonical_hash_string, compute_query_hash
 
 
 def test_golden_canonical_string():
@@ -17,7 +17,7 @@ def test_golden_canonical_string():
 
     assert (
         canonical_hash_string(payload)
-        == '{"fields":{"exclude":[],"include":[]},"format":"parquet","indices":["items-a","items-b"],"max_items":1000,"normalization":{"strip_link_rels":["self"],"strip_root_fields":["bbox_shape"]},"query":{"range":{"properties.eo:cloud_cover":{"lte":10}}},"schema_version":1,"sort":[{"_shard_doc":"asc"}]}'
+        == '{"fields":{"exclude":[],"include":[]},"format":"parquet","indices":["items-a","items-b"],"max_items":1000,"normalization":{"strip_link_rels":["self"],"strip_root_fields":["bbox_shape"]},"query":{"range":{"properties.eo:cloud_cover":{"lte":10}}},"schema_version":1,"sort":[{"_shard_doc":"asc"}]}'  # noqa: E501
     )
 
 

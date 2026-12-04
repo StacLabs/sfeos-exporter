@@ -1,4 +1,4 @@
-from stac_exporter.db import normalize_source
+from sfeos_exporter.db import normalize_source
 
 
 def test_strip_root_fields_and_link_rels():

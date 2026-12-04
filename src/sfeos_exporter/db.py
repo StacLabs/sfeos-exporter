@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from enum import Enum
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from enum import StrEnum
+from typing import Any
 
 import httpx
 
@@ -9,7 +10,7 @@ from .config import Settings
 from .models import ExportRequest
 
 
-class Flavor(str, Enum):
+class Flavor(StrEnum):
     OPENSEARCH = "opensearch"
     ELASTICSEARCH = "elasticsearch"
 

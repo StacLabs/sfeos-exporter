@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: stac-es-os-exporter internal API
+  title: sfeos-exporter internal API
   version: 1.0.0
 paths:
   /healthz:

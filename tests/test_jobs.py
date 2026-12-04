@@ -1,8 +1,8 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from stac_exporter.jobs import JobRegistry
-from stac_exporter.models import ExportJobStatus
+from sfeos_exporter.jobs import JobRegistry
+from sfeos_exporter.models import ExportJobStatus
 
 
 def _status(query_hash: str) -> ExportJobStatus:
@@ -47,3 +47,19 @@ async def test_semaphore_caps_concurrency():
 
     await asyncio.gather(run("1"), run("2"))
     assert order == ["start-1", "end-1", "start-2", "end-2"]
+
+
+async def test_failed_jobs_expire():
+    registry = JobRegistry(max_concurrent=1, ttl_secs=60)
+    job, _ = await registry.get_or_create(_status("b" * 64))
+    await registry.set_failed("b" * 64, "ExportFailed", "boom")
+
+    assert job.status.state == "failed"
+    assert job.status.expires_at is not None
+
+    await registry.cleanup_expired()
+    assert await registry.get("b" * 64) is job
+
+    job.status.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await registry.cleanup_expired()
+    assert await registry.get("b" * 64) is None
