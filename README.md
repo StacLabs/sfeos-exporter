@@ -56,7 +56,7 @@ docker compose up --build
 
 Exporter on `http://localhost:8001`, OpenSearch on `http://localhost:9200`.
 
-Prebuilt images are published to GHCR on pushes to `main` and `v*` tags:
+Prebuilt images are published to GHCR when a `v*` release tag is pushed (e.g. `v0.1.0` → `0.1.0`, `0.1`, `latest`):
 
 ```bash
 docker pull ghcr.io/staclabs/sfeos-exporter:latest
