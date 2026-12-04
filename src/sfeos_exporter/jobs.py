@@ -58,11 +58,7 @@ class JobRegistry:
 
     async def active_hashes(self) -> set[str]:
         async with self._lock:
-            return {
-                key
-                for key, job in self._jobs.items()
-                if job.status.state in {"queued", "running"}
-            }
+            return {key for key, job in self._jobs.items() if job.status.state in {"queued", "running"}}
 
     async def queued_or_running_count(self) -> int:
         async with self._lock:

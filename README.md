@@ -70,7 +70,7 @@ STAC API ──POST /internal/v1/exports──▶ count preflight ──▶ queu
 
 - **Content-addressed jobs** — `compute_query_hash` canonicalizes the request payload (sorted keys, sorted-unique arrays, number normalization) into a SHA-256. Identical queries produce identical filenames, so repeated requests deduplicate through the `JobRegistry` singleflight and hit the on-disk freshness cache. `verify_query_hash` rejects payloads whose hash doesn't match.
 - **Backend read** — `DBClient` opens a point-in-time and pages with `search_after` in `export_batch_size` chunks, applying `_source` include/exclude filtering (STAC-required fields are always kept) while stripping configured root fields and link rels.
-- **DuckDB materialization** — for `parquet` and `fgb`, documents stream to a staged NDJSON file, then `COPY (SELECT * FROM read_ndjson_auto(...)) TO ...` runs in a worker thread via `asyncio.to_thread` so the event loop stays free. DuckDB infers the schema directly from JSON. `fgb` loads the `spatial` extension and writes through the GDAL driver with `ST_GeomFromGeoJSON`, a spatial index, and `assets`/`links` serialized as JSON strings. `ndjson` skips DuckDB entirely — pure `orjson` streaming. Every format writes to `*.tmp` then `os.replace`, so downloads never observe a partial file. `duckdb_threads`, `duckdb_memory_limit`, and the spill directory (`export_dir/.duckdb_tmp`) are configurable.
+- **DuckDB materialization** — for `parquet` and `fgb`, documents stream to a staged NDJSON file, then `COPY (SELECT * FROM read_ndjson_auto(...)) TO ...` runs in a worker thread via `asyncio.to_thread` so the event loop stays free. DuckDB infers the schema directly from JSON. `parquet` loads the `spatial` extension and converts GeoJSON geometry to a `GEOMETRY` column, so output files carry GeoParquet `geo` metadata with WKB encoding and a covering bbox while `properties` stays a struct column. `fgb` writes through the GDAL driver with `ST_GeomFromGeoJSON`, a spatial index, `properties` flattened into typed columns, and `assets`/`links` serialized as JSON strings. `ndjson` skips DuckDB entirely — pure `orjson` streaming. Every format writes to `*.tmp` then `os.replace`, so downloads never observe a partial file. `duckdb_threads`, `duckdb_memory_limit`, and the spill directory (`export_dir/.duckdb_tmp`) are configurable.
 - **Serving** — `GET /exports/{query_hash}.{ext}` supports single-range HTTP `Range` requests (what GeoParquet/FlatGeobuf readers use to fetch row groups over HTTP), `ETag`, and `Cache-Control` derived from the remaining TTL.
 - **Lifecycle** — a semaphore caps `export_max_concurrent` jobs; a 30s sweeper evicts expired registry entries and deletes stale export/`.tmp`/`.stage` artifacts older than `export_ttl_secs`, skipping files belonging to active jobs.
 
@@ -79,6 +79,7 @@ STAC API ──POST /internal/v1/exports──▶ count preflight ──▶ queu
 ```python
 import httpx
 from sfeos_exporter.hashing import compute_query_hash
+
 
 async def export_redirect(exporter_url: str, public_base: str, payload: dict):
     payload = {

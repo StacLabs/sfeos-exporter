@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -27,6 +28,7 @@ _ARTIFACT_SUFFIXES = {
     ".parquet.tmp",
     ".fgb.tmp",
     ".ndjson.tmp",
+    ".tmp.fgb",
     ".stage.ndjson",
 }
 
@@ -50,9 +52,14 @@ class ExportWriter:
             if match.group(1) in active_hashes:
                 continue
             try:
-                if not path.is_file() or path.stat().st_mtime > cutoff:
+                if path.stat().st_mtime > cutoff:
                     continue
-                path.unlink()
+                if path.is_dir():
+                    shutil.rmtree(path)
+                elif path.is_file():
+                    path.unlink()
+                else:
+                    continue
                 removed += 1
             except OSError:
                 continue
@@ -117,12 +124,21 @@ class ExportWriter:
         duck_tmp.mkdir(parents=True, exist_ok=True)
         con = duckdb.connect()
         try:
+            con.execute("INSTALL spatial")
+            con.execute("LOAD spatial")
             con.execute(f"SET threads={int(self.settings.duckdb_threads)}")
             con.execute(f"SET memory_limit='{self.settings.duckdb_memory_limit}'")
             con.execute(f"SET temp_directory={self._sql_path(duck_tmp)}")
             con.execute(
-                f"COPY (SELECT * FROM read_ndjson_auto(?)) TO {self._sql_path(tmp)} "
-                "(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)",
+                f"""
+                COPY (
+                    SELECT
+                        CASE WHEN geometry IS NULL THEN NULL
+                            ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry,
+                        * EXCLUDE (geometry)
+                    FROM read_ndjson_auto(?)
+                ) TO {self._sql_path(tmp)} (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)
+                """,
                 [stage.as_posix()],
             )
         finally:
@@ -130,7 +146,7 @@ class ExportWriter:
 
     async def _write_fgb(self, query_hash: str, docs: AsyncIterator[dict]) -> tuple[Path, int]:
         out = self.output_path(query_hash, "fgb")
-        tmp = Path(f"{out}.tmp")
+        tmp = out.with_name(f".{query_hash}.tmp.fgb")
         stage = safe_export_path(self.settings.export_dir, f".{query_hash}.stage.ndjson")
         count = 0
 
@@ -141,12 +157,14 @@ class ExportWriter:
 
         try:
             await asyncio.to_thread(self._build_fgb, stage, tmp)
+            if not tmp.is_file():
+                raise OSError("FGB build produced no output file")
             os.replace(tmp, out)
             return out, count
         finally:
             if stage.exists():
                 stage.unlink()
-            if tmp.exists() and not out.exists():
+            if tmp.is_file() and not out.exists():
                 tmp.unlink()
 
     def _build_fgb(self, stage: Path, tmp: Path) -> None:
@@ -160,9 +178,9 @@ class ExportWriter:
                     SELECT
                         id,
                         CASE WHEN geometry IS NULL THEN NULL
-                            ELSE ST_GeomFromGeoJSON(CAST(geometry AS VARCHAR)) END AS geometry,
-                        CAST(assets AS VARCHAR) AS assets_json,
-                        CAST(links AS VARCHAR) AS links_json,
+                            ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry,
+                        to_json(assets) AS assets_json,
+                        to_json(links) AS links_json,
                         * EXCLUDE (id, geometry, assets, links)
                     FROM read_ndjson_auto(?)
                 ) TO {self._sql_path(tmp)}
