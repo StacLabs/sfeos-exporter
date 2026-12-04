@@ -1,7 +1,7 @@
 services:
   exporter:
     build: .
-    image: stac-es-os-exporter:latest
+    image: sfeos-exporter:latest
     environment:
       DB_URL: http://opensearch:9200
       DB_FLAVOR: auto

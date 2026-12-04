@@ -131,7 +131,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="stac-es-os-exporter", lifespan=lifespan)
+    app = FastAPI(title="sfeos-exporter", lifespan=lifespan)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

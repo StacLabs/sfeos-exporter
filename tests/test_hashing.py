@@ -1,4 +1,4 @@
-from stac_exporter.hashing import canonical_hash_string, compute_query_hash
+from sfeos_exporter.hashing import canonical_hash_string, compute_query_hash
 
 
 def test_golden_canonical_string():

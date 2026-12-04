@@ -39,8 +39,8 @@ def test_export_and_range(monkeypatch):
         monkeypatch.setenv("VERIFY_QUERY_HASH", "true")
         monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
 
-        from stac_exporter.hashing import compute_query_hash
-        from stac_exporter.main import create_app
+        from sfeos_exporter.hashing import compute_query_hash
+        from sfeos_exporter.main import create_app
 
         app = create_app()
 
@@ -80,7 +80,7 @@ def test_hash_mismatch(monkeypatch):
         monkeypatch.setenv("VERIFY_QUERY_HASH", "true")
         monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
 
-        from stac_exporter.main import create_app
+        from sfeos_exporter.main import create_app
 
         app = create_app()
         with TestClient(app) as client:

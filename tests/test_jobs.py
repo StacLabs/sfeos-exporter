@@ -1,8 +1,8 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 
-from stac_exporter.jobs import JobRegistry
-from stac_exporter.models import ExportJobStatus
+from sfeos_exporter.jobs import JobRegistry
+from sfeos_exporter.models import ExportJobStatus
 
 
 def _status(query_hash: str) -> ExportJobStatus:

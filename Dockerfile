@@ -24,4 +24,4 @@ RUN python -c "import duckdb; con = duckdb.connect(); con.execute('INSTALL spati
 
 EXPOSE 8001
 
-CMD ["uvicorn", "stac_exporter.main:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["uvicorn", "sfeos_exporter.main:app", "--host", "0.0.0.0", "--port", "8001"]

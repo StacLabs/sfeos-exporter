@@ -2,8 +2,8 @@ import os
 import time
 from pathlib import Path
 
-from stac_exporter.config import Settings
-from stac_exporter.writer import ExportWriter
+from sfeos_exporter.config import Settings
+from sfeos_exporter.writer import ExportWriter
 
 
 def _touch(path: Path, age_secs: float) -> None:

@@ -731,7 +731,7 @@ wheels = [
 ]
 
 [[package]]
-name = "stac-es-os-exporter"
+name = "sfeos-exporter"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

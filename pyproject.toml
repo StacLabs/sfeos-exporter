@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "stac-es-os-exporter"
+name = "sfeos-exporter"
 version = "0.1.0"
-description = "Standalone GeoParquet, FlatGeobuf, and NDJSON export worker for OpenSearch and Elasticsearch STAC APIs"
+description = "Standalone GeoParquet, FlatGeobuf, and NDJSON export worker for SFEOS and other OpenSearch/Elasticsearch STAC APIs"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -37,11 +37,11 @@ select = ["E", "F", "W", "I", "UP", "B", "RUF", "C4", "SIM", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
 # Writer performs buffered disk I/O in async funcs by design; heavy work runs via asyncio.to_thread
-"src/stac_exporter/writer.py" = ["ASYNC230", "ASYNC240"]
+"src/sfeos_exporter/writer.py" = ["ASYNC230", "ASYNC240"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/stac_exporter"]
+packages = ["src/sfeos_exporter"]
