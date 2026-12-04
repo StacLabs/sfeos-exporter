@@ -52,6 +52,10 @@ def _verify_export(export_dir: str, filename: str, fmt: str) -> None:
         if fmt == "parquet":
             keys = {row[0] for row in con.execute("SELECT key FROM parquet_kv_metadata(?)", [file_path]).fetchall()}
             assert b"geo" in keys
+            geom_type = con.execute(
+                "SELECT logical_type FROM parquet_schema(?) WHERE name='geometry'", [file_path]
+            ).fetchone()[0]
+            assert geom_type is not None and "Geometry" in str(geom_type)
             row_count = con.execute("SELECT count(*) FROM read_parquet(?)", [file_path]).fetchone()[0]
         elif fmt == "fgb":
             cols = {row[0] for row in con.execute("DESCRIBE SELECT * FROM ST_Read(?)", [file_path]).fetchall()}

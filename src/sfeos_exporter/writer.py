@@ -144,7 +144,8 @@ class ExportWriter:
                             ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry,
                         * EXCLUDE (geometry)
                     FROM read_ndjson_auto(?)
-                ) TO {self._sql_path(tmp)} (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)
+                ) TO {self._sql_path(tmp)}
+                    (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000, GEOPARQUET_VERSION 'BOTH')
                 """,
                 [stage.as_posix()],
             )
