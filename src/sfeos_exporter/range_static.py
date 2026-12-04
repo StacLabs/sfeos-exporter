@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
 from .security import safe_export_path
+from .writer import FORMAT_DETAILS
 
 FILENAME_RE = re.compile(r"^[a-f0-9]{64}\.(parquet|fgb|ndjson)$")
 
@@ -55,6 +56,7 @@ async def serve_export_file(request: Request, export_dir: str, filename: str, tt
         raise HTTPException(status_code=404, detail="Not found")
 
     query_hash = filename.split(".", 1)[0]
+    _, media_type = FORMAT_DETAILS[filename.rsplit(".", 1)[-1]]
     total = path.stat().st_size
     headers = {
         "Accept-Ranges": "bytes",
@@ -64,7 +66,7 @@ async def serve_export_file(request: Request, export_dir: str, filename: str, tt
 
     range_header = request.headers.get("range")
     if not range_header:
-        response = FileResponse(path)
+        response = FileResponse(path, media_type=media_type)
         response.headers.update(headers)
         return response
 
@@ -80,9 +82,10 @@ async def serve_export_file(request: Request, export_dir: str, filename: str, tt
 
     range_headers = {
         **headers,
+        "Content-Type": media_type,
         "Content-Range": f"bytes {start}-{end}/{total}",
         "Content-Length": str(length),
     }
     if request.method == "HEAD":
         return Response(status_code=206, headers=range_headers)
-    return Response(content=content, status_code=206, media_type="application/octet-stream", headers=range_headers)
+    return Response(content=content, status_code=206, media_type=media_type, headers=range_headers)

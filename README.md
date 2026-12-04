@@ -56,6 +56,13 @@ docker compose up --build
 
 Exporter on `http://localhost:8001`, OpenSearch on `http://localhost:9200`.
 
+Prebuilt images are published to GHCR on pushes to `main` and `v*` tags:
+
+```bash
+docker pull ghcr.io/staclabs/sfeos-exporter:latest
+docker run -e DB_URL=http://opensearch:9200 -p 8001:8001 ghcr.io/staclabs/sfeos-exporter:latest
+```
+
 ## Architecture
 
 The exporter separates **query compilation** from **materialization and serving**. The upstream STAC API (SFEOS) compiles STAC filter/search params into native Elasticsearch/OpenSearch query DSL, computes a canonical `query_hash`, and calls `POST /internal/v1/exports`. The exporter never sees STAC filter syntax — only `{indices, query, sort, fields, normalization, format}`.

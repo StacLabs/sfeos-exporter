@@ -38,8 +38,11 @@ def _payload(fmt: str, query_hash: str):
 
 
 def _verify_export(export_dir: str, filename: str, fmt: str) -> None:
+    file_path = str(Path(export_dir) / filename)
     if fmt == "ndjson":
-        doc = orjson.loads(Path(export_dir, filename).read_bytes().splitlines()[0])
+        lines = Path(file_path).read_bytes().splitlines()
+        assert len(lines) == 1
+        doc = orjson.loads(lines[0])
         assert doc["id"] == "item-1"
         return
 
@@ -47,17 +50,15 @@ def _verify_export(export_dir: str, filename: str, fmt: str) -> None:
     try:
         con.execute("LOAD spatial")
         if fmt == "parquet":
-            keys = {
-                row[0]
-                for row in con.execute(f"SELECT key FROM parquet_kv_metadata('{export_dir}/{filename}')").fetchall()
-            }
+            keys = {row[0] for row in con.execute("SELECT key FROM parquet_kv_metadata(?)", [file_path]).fetchall()}
             assert b"geo" in keys
+            row_count = con.execute("SELECT count(*) FROM read_parquet(?)", [file_path]).fetchone()[0]
         elif fmt == "fgb":
-            cols = {
-                row[0] for row in con.execute(f"DESCRIBE SELECT * FROM ST_Read('{export_dir}/{filename}')").fetchall()
-            }
+            cols = {row[0] for row in con.execute("DESCRIBE SELECT * FROM ST_Read(?)", [file_path]).fetchall()}
             assert "properties.datetime" in cols
-            assert "geom" in cols
+            assert "geom" in cols or "geometry" in cols
+            row_count = con.execute("SELECT count(*) FROM ST_Read(?)", [file_path]).fetchone()[0]
+        assert row_count == 1
     finally:
         con.close()
 
@@ -91,17 +92,19 @@ def test_export_and_range(monkeypatch, fmt):
             assert res.status_code == 200
             body = res.json()
             assert body["state"] == "ready"
+            assert body["item_count"] == 1
             path = body["download_path"]
 
             head = client.head(path)
             assert head.status_code == 200
             assert head.headers.get("accept-ranges") == "bytes"
+            assert head.headers["content-type"].startswith(body["media_type"])
             assert int(head.headers["content-length"]) > 0
 
-            ranged = client.get(path, headers={"Range": "bytes=0-31"})
+            ranged = client.get(path, headers={"Range": "bytes=0-15"})
             assert ranged.status_code == 206
-            assert ranged.headers["content-range"].startswith("bytes 0-31/")
-            assert len(ranged.content) == 32
+            assert ranged.headers["content-range"].startswith("bytes 0-15/")
+            assert len(ranged.content) == 16
 
             _verify_export(tmp, path.rsplit("/", 1)[-1], fmt)
 
