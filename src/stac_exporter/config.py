@@ -1,0 +1,29 @@
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    db_url: str = "http://localhost:9200"
+    db_username: str | None = None
+    db_password: str | None = None
+    db_api_key: str | None = None
+    db_verify_certs: bool = True
+    db_ca_certs: str | None = None
+    db_flavor: str = "auto"
+
+    export_dir: str = "/data/exports"
+    export_max_items: int = 500000
+    export_batch_size: int = 5000
+    export_pit_keep_alive: str = "2m"
+    export_max_concurrent: int = 2
+    export_max_queued: int = 20
+    export_ttl_secs: int = 3600
+
+    verify_query_hash: bool = True
+
+    duckdb_threads: int = 2
+    duckdb_memory_limit: str = "1GB"
+
+    default_wait_secs: int = Field(default=15)
