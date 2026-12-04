@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -37,7 +38,7 @@ def _parse_range(range_value: str, total_size: int) -> tuple[int, int]:
 
 
 def build_cache_control(path: Path, ttl_secs: int) -> str:
-    age = max(0, int(__import__("time").time() - path.stat().st_mtime))
+    age = max(0, int(time.time() - path.stat().st_mtime))
     remaining = max(ttl_secs - age, 0)
     return f"public, max-age={remaining}"
 

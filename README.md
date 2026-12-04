@@ -5,8 +5,17 @@ Standalone GeoParquet/FlatGeobuf/NDJSON export worker for OpenSearch and Elastic
 ## Quick start
 
 ```bash
-pip install -e .[dev]
-uvicorn stac_exporter.main:app --reload --port 8001
+uv sync
+uv run uvicorn stac_exporter.main:app --reload --port 8001
+```
+
+## Development
+
+```bash
+uv sync            # install deps + dev group into .venv
+uv run pytest      # run tests
+uv run ruff check  # lint
+uv lock            # regenerate uv.lock after changing deps
 ```
 
 ## Integration sketch (SFEOS, stac-os-rs, stac-server)

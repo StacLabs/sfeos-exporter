@@ -1,9 +1,7 @@
 import hashlib
 import tempfile
-from pathlib import Path
 
 from fastapi.testclient import TestClient
-
 
 SAMPLE_DOC = {
     "type": "Feature",
