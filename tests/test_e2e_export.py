@@ -1,0 +1,91 @@
+import hashlib
+import tempfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+
+SAMPLE_DOC = {
+    "type": "Feature",
+    "stac_version": "1.0.0",
+    "id": "item-1",
+    "geometry": {"type": "Point", "coordinates": [0, 0]},
+    "bbox": [0, 0, 0, 0],
+    "properties": {"datetime": "2026-01-01T00:00:00Z"},
+    "links": [{"rel": "self", "href": "http://example/item-1"}],
+    "assets": {},
+}
+
+
+def _payload(fmt: str, query_hash: str):
+    return {
+        "query_hash": query_hash,
+        "schema_version": 1,
+        "format": fmt,
+        "indices": ["stac-items-*"],
+        "query": {"match_all": {}},
+        "sort": [{"_shard_doc": "asc"}],
+        "fields": {"include": [], "exclude": []},
+        "normalization": {
+            "strip_root_fields": ["bbox_shape"],
+            "strip_link_rels": ["self", "root", "parent", "collection"],
+        },
+        "max_items": 100,
+        "wait_secs": 5,
+    }
+
+
+def test_export_and_range(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        monkeypatch.setenv("EXPORT_DIR", tmp)
+        monkeypatch.setenv("VERIFY_QUERY_HASH", "true")
+        monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
+
+        from stac_exporter.hashing import compute_query_hash
+        from stac_exporter.main import create_app
+
+        app = create_app()
+
+        async def fake_count(indices, query):
+            return 1
+
+        async def fake_iterate(req, max_items):
+            yield SAMPLE_DOC
+
+        with TestClient(app) as client:
+            app.state.db.count = fake_count
+            app.state.db.iterate_sources = fake_iterate
+
+            payload = _payload("parquet", "")
+            payload["query_hash"] = compute_query_hash(payload)
+
+            res = client.post("/internal/v1/exports", json=payload)
+            assert res.status_code == 200
+            body = res.json()
+            assert body["state"] == "ready"
+            path = body["download_path"]
+
+            head = client.head(path)
+            assert head.status_code == 200
+            assert head.headers.get("accept-ranges") == "bytes"
+            assert int(head.headers["content-length"]) > 0
+
+            ranged = client.get(path, headers={"Range": "bytes=0-31"})
+            assert ranged.status_code == 206
+            assert ranged.headers["content-range"].startswith("bytes 0-31/")
+            assert len(ranged.content) == 32
+
+
+def test_hash_mismatch(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        monkeypatch.setenv("EXPORT_DIR", tmp)
+        monkeypatch.setenv("VERIFY_QUERY_HASH", "true")
+        monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
+
+        from stac_exporter.main import create_app
+
+        app = create_app()
+        with TestClient(app) as client:
+            payload = _payload("ndjson", hashlib.sha256(b"wrong").hexdigest())
+            res = client.post("/internal/v1/exports", json=payload)
+            assert res.status_code == 400

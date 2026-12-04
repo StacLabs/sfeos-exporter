@@ -1,0 +1,14 @@
+version: "3.9"
+services:
+  exporter:
+    build: .
+    image: stac-es-os-exporter:latest
+    environment:
+      DB_URL: http://opensearch:9200
+      DB_FLAVOR: auto
+      EXPORT_DIR: /data/exports
+      EXPORT_TTL_SECS: 3600
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./exports:/data/exports

@@ -1,0 +1,14 @@
+openapi: 3.1.0
+info:
+  title: stac-es-os-exporter internal API
+  version: 1.0.0
+paths:
+  /healthz:
+    get:
+      summary: Health check
+  /internal/v1/exports:
+    post:
+      summary: Submit export job
+  /internal/v1/exports/{query_hash}:
+    get:
+      summary: Get export job status

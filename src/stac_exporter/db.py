@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any, AsyncIterator
+
+import httpx
+
+from .config import Settings
+from .models import ExportRequest
+
+
+class Flavor(str, Enum):
+    OPENSEARCH = "opensearch"
+    ELASTICSEARCH = "elasticsearch"
+
+
+def normalize_source(
+    source: dict[str, Any],
+    strip_root_fields: list[str],
+    strip_link_rels: list[str],
+) -> dict[str, Any]:
+    for key in strip_root_fields:
+        source.pop(key, None)
+
+    if strip_link_rels and isinstance(source.get("links"), list):
+        strip_set = set(strip_link_rels)
+        source["links"] = [lnk for lnk in source["links"] if lnk.get("rel") not in strip_set]
+
+    return source
+
+
+class DBClient:
+    def __init__(self, settings: Settings):
+        headers: dict[str, str] = {}
+        auth = None
+
+        if settings.db_api_key:
+            if settings.db_api_key.startswith("ApiKey ") or settings.db_api_key.startswith("Bearer "):
+                headers["Authorization"] = settings.db_api_key
+            else:
+                headers["Authorization"] = f"ApiKey {settings.db_api_key}"
+        elif settings.db_username and settings.db_password:
+            auth = (settings.db_username, settings.db_password)
+
+        verify: bool | str = settings.db_verify_certs
+        if settings.db_ca_certs:
+            verify = settings.db_ca_certs
+
+        self.settings = settings
+        self.client = httpx.AsyncClient(
+            base_url=settings.db_url.rstrip("/"),
+            headers=headers,
+            auth=auth,
+            timeout=60,
+            verify=verify,
+        )
+        self.flavor = Flavor.OPENSEARCH if settings.db_flavor == Flavor.OPENSEARCH else Flavor.ELASTICSEARCH
+
+    async def close(self) -> None:
+        await self.client.aclose()
+
+    async def detect_flavor(self) -> Flavor:
+        if self.settings.db_flavor in (Flavor.OPENSEARCH, Flavor.ELASTICSEARCH):
+            self.flavor = Flavor(self.settings.db_flavor)
+            return self.flavor
+
+        resp = await self.client.get("/")
+        resp.raise_for_status()
+        distribution = resp.json().get("version", {}).get("distribution")
+        self.flavor = Flavor.OPENSEARCH if distribution == "opensearch" else Flavor.ELASTICSEARCH
+        return self.flavor
+
+    async def count(self, indices: list[str], query: dict[str, Any]) -> int:
+        indices_csv = ",".join(indices)
+        resp = await self.client.post(f"/{indices_csv}/_count", json={"query": query})
+        resp.raise_for_status()
+        return int(resp.json().get("count", 0))
+
+    async def open_pit(self, indices: list[str], keep_alive: str) -> str:
+        indices_csv = ",".join(indices)
+        if self.flavor == Flavor.OPENSEARCH:
+            resp = await self.client.post(
+                f"/{indices_csv}/_search/point_in_time",
+                params={"keep_alive": keep_alive},
+            )
+            resp.raise_for_status()
+            return resp.json()["pit_id"]
+
+        resp = await self.client.post(f"/{indices_csv}/_pit", params={"keep_alive": keep_alive})
+        resp.raise_for_status()
+        return resp.json()["id"]
+
+    async def close_pit(self, pit_id: str) -> None:
+        try:
+            if self.flavor == Flavor.OPENSEARCH:
+                resp = await self.client.request(
+                    "DELETE",
+                    "/_search/point_in_time",
+                    json={"pit_id": [pit_id]},
+                )
+                if resp.status_code >= 400:
+                    await self.client.request("DELETE", "/_search/point_in_time", json={"id": pit_id})
+                return
+
+            await self.client.request("DELETE", "/_pit", json={"id": pit_id})
+        except Exception:
+            return
+
+    def _build_source_filter(self, req: ExportRequest) -> dict[str, Any] | None:
+        includes = list(req.fields.include)
+        excludes = list(req.fields.exclude)
+        if not includes and not excludes:
+            return None
+
+        required = {"type", "stac_version", "id", "geometry", "bbox", "properties", "links", "assets"}
+        excluded = set(excludes)
+        required -= excluded
+        includes = sorted(set(includes).union(required))
+        excludes = sorted(set(excludes))
+        return {"includes": includes, "excludes": excludes}
+
+    async def page_search(
+        self,
+        pit_id: str,
+        req: ExportRequest,
+        keep_alive: str,
+        search_after: list[Any] | None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "size": self.settings.export_batch_size,
+            "pit": {"id": pit_id, "keep_alive": keep_alive},
+            "query": req.query,
+            "sort": req.sort,
+        }
+        source_filter = self._build_source_filter(req)
+        if source_filter:
+            body["_source"] = source_filter
+        if search_after is not None:
+            body["search_after"] = search_after
+
+        resp = await self.client.post("/_search", json=body)
+        resp.raise_for_status()
+        return resp.json()
+
+    async def iterate_sources(self, req: ExportRequest, max_items: int) -> AsyncIterator[dict[str, Any]]:
+        pit_id = await self.open_pit(req.indices, self.settings.export_pit_keep_alive)
+        emitted = 0
+        search_after = None
+
+        try:
+            while emitted < max_items:
+                page = await self.page_search(pit_id, req, self.settings.export_pit_keep_alive, search_after)
+                hits = page.get("hits", {}).get("hits", [])
+                if not hits:
+                    break
+
+                for hit in hits:
+                    if emitted >= max_items:
+                        break
+                    source = normalize_source(
+                        hit.get("_source", {}),
+                        req.normalization.strip_root_fields,
+                        req.normalization.strip_link_rels,
+                    )
+                    emitted += 1
+                    yield source
+                search_after = hits[-1].get("sort")
+                if not search_after:
+                    break
+        finally:
+            await self.close_pit(pit_id)
