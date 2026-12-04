@@ -6,6 +6,8 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
+from .security import safe_export_path
+
 FILENAME_RE = re.compile(r"^[a-f0-9]{64}\.(parquet|fgb|ndjson)$")
 
 
@@ -44,7 +46,10 @@ async def serve_export_file(request: Request, export_dir: str, filename: str, tt
     if not FILENAME_RE.match(filename):
         raise HTTPException(status_code=404, detail="Not found")
 
-    path = Path(export_dir) / filename
+    try:
+        path = safe_export_path(export_dir, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
     if not path.exists() or not path.is_file():
         raise HTTPException(status_code=404, detail="Not found")
 

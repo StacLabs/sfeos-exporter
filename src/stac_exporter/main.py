@@ -13,6 +13,7 @@ from .hashing import compute_query_hash
 from .jobs import JobRegistry
 from .models import ErrorEnvelope, ExportJobStatus, ExportRequest
 from .range_static import FILENAME_RE, serve_export_file
+from .security import QUERY_HASH_RE, validate_query_hash
 from .writer import FORMAT_DETAILS, ExportWriter
 
 
@@ -137,6 +138,11 @@ def create_app() -> FastAPI:
         writer: ExportWriter = app.state.writer
         db: DBClient = app.state.db
 
+        try:
+            validate_query_hash(req.query_hash)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         if settings.verify_query_hash:
             computed = compute_query_hash(req.model_dump())
             if computed != req.query_hash:
@@ -205,7 +211,7 @@ def create_app() -> FastAPI:
 
     @app.get("/internal/v1/exports/{query_hash}", response_model=ExportJobStatus)
     async def get_export_status(query_hash: str) -> ExportJobStatus:
-        if not query_hash or len(query_hash) != 64:
+        if not QUERY_HASH_RE.fullmatch(query_hash):
             raise HTTPException(status_code=404, detail="Not found")
 
         registry: JobRegistry = app.state.registry

@@ -15,7 +15,7 @@ class ExportNormalization(BaseModel):
 
 
 class ExportRequest(BaseModel):
-    query_hash: str
+    query_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     schema_version: int = 1
     format: Literal["parquet", "fgb", "ndjson"]
     indices: list[str]

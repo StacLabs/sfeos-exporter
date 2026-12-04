@@ -9,6 +9,7 @@ import duckdb
 import orjson
 
 from .config import Settings
+from .security import safe_export_path, validate_query_hash
 
 FORMAT_DETAILS = {
     "parquet": ("parquet", "application/vnd.apache.parquet"),
@@ -22,8 +23,9 @@ class ExportWriter:
         self.settings = settings
 
     def output_path(self, query_hash: str, fmt: str) -> Path:
+        validate_query_hash(query_hash)
         ext, _ = FORMAT_DETAILS[fmt]
-        return Path(self.settings.export_dir) / f"{query_hash}.{ext}"
+        return safe_export_path(self.settings.export_dir, f"{query_hash}.{ext}")
 
     async def write(
         self,
@@ -56,7 +58,7 @@ class ExportWriter:
     async def _write_parquet(self, query_hash: str, docs: AsyncIterator[dict]) -> tuple[Path, int]:
         out = self.output_path(query_hash, "parquet")
         tmp = Path(f"{out}.tmp")
-        stage = Path(self.settings.export_dir) / f".{query_hash}.stage.ndjson"
+        stage = safe_export_path(self.settings.export_dir, f".{query_hash}.stage.ndjson")
         count = 0
 
         with stage.open("wb") as handle:
@@ -76,7 +78,7 @@ class ExportWriter:
 
     def _build_parquet(self, stage: Path, tmp: Path) -> None:
         tmp.parent.mkdir(parents=True, exist_ok=True)
-        duck_tmp = Path(self.settings.export_dir) / ".duckdb_tmp"
+        duck_tmp = safe_export_path(self.settings.export_dir, ".duckdb_tmp")
         duck_tmp.mkdir(parents=True, exist_ok=True)
         con = duckdb.connect()
         try:
@@ -93,7 +95,7 @@ class ExportWriter:
     async def _write_fgb(self, query_hash: str, docs: AsyncIterator[dict]) -> tuple[Path, int]:
         out = self.output_path(query_hash, "fgb")
         tmp = Path(f"{out}.tmp")
-        stage = Path(self.settings.export_dir) / f".{query_hash}.stage.ndjson"
+        stage = safe_export_path(self.settings.export_dir, f".{query_hash}.stage.ndjson")
         count = 0
 
         with stage.open("wb") as handle:
