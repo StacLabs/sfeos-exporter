@@ -118,17 +118,24 @@ class ExportWriter:
     def _sql_path(path: Path) -> str:
         return "'" + path.as_posix().replace("'", "''") + "'"
 
-    def _build_parquet(self, stage: Path, tmp: Path) -> None:
-        tmp.parent.mkdir(parents=True, exist_ok=True)
+    def _duckdb_connect(self) -> duckdb.DuckDBPyConnection:
         duck_tmp = safe_export_path(self.settings.export_dir, ".duckdb_tmp")
         duck_tmp.mkdir(parents=True, exist_ok=True)
         con = duckdb.connect()
         try:
+            con.execute("LOAD spatial")
+        except duckdb.Error:
             con.execute("INSTALL spatial")
             con.execute("LOAD spatial")
-            con.execute(f"SET threads={int(self.settings.duckdb_threads)}")
-            con.execute(f"SET memory_limit='{self.settings.duckdb_memory_limit}'")
-            con.execute(f"SET temp_directory={self._sql_path(duck_tmp)}")
+        con.execute(f"SET threads={int(self.settings.duckdb_threads)}")
+        con.execute(f"SET memory_limit='{self.settings.duckdb_memory_limit}'")
+        con.execute(f"SET temp_directory={self._sql_path(duck_tmp)}")
+        return con
+
+    def _build_parquet(self, stage: Path, tmp: Path) -> None:
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        con = self._duckdb_connect()
+        try:
             con.execute(
                 f"""
                 COPY (
@@ -168,10 +175,8 @@ class ExportWriter:
                 tmp.unlink()
 
     def _build_fgb(self, stage: Path, tmp: Path) -> None:
-        con = duckdb.connect()
+        con = self._duckdb_connect()
         try:
-            con.execute("INSTALL spatial")
-            con.execute("LOAD spatial")
             con.execute(
                 f"""
                 COPY (

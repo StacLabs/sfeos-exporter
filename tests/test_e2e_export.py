@@ -52,12 +52,15 @@ def _verify_export(export_dir: str, filename: str, fmt: str) -> None:
                 for row in con.execute(f"SELECT key FROM parquet_kv_metadata('{export_dir}/{filename}')").fetchall()
             }
             assert b"geo" in keys
+            row_count = con.execute(f"SELECT count(*) FROM read_parquet('{export_dir}/{filename}')").fetchone()[0]
         elif fmt == "fgb":
             cols = {
                 row[0] for row in con.execute(f"DESCRIBE SELECT * FROM ST_Read('{export_dir}/{filename}')").fetchall()
             }
             assert "properties.datetime" in cols
             assert "geom" in cols
+            row_count = con.execute(f"SELECT count(*) FROM ST_Read('{export_dir}/{filename}')").fetchone()[0]
+        assert row_count == 1
     finally:
         con.close()
 
@@ -91,11 +94,13 @@ def test_export_and_range(monkeypatch, fmt):
             assert res.status_code == 200
             body = res.json()
             assert body["state"] == "ready"
+            assert body["item_count"] == 1
             path = body["download_path"]
 
             head = client.head(path)
             assert head.status_code == 200
             assert head.headers.get("accept-ranges") == "bytes"
+            assert head.headers["content-type"].startswith(body["media_type"])
             assert int(head.headers["content-length"]) > 0
 
             ranged = client.get(path, headers={"Range": "bytes=0-31"})
