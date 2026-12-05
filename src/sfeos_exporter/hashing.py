@@ -32,7 +32,7 @@ def canonical_hash_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "fields": payload.get("fields", {"include": [], "exclude": []}),
         "format": payload["format"],
         "indices": payload.get("indices", []),
-        "max_items": payload["max_items"],
+        "max_items": payload.get("max_items", 500000),
         "normalization": payload.get(
             "normalization",
             {"strip_link_rels": [], "strip_root_fields": []},

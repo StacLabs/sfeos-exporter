@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from enum import StrEnum
 from typing import Any
@@ -8,6 +10,8 @@ import httpx
 
 from .config import Settings
 from .models import ExportRequest
+
+logger = logging.getLogger(__name__)
 
 
 class Flavor(StrEnum):
@@ -60,16 +64,30 @@ class DBClient:
     async def close(self) -> None:
         await self.client.aclose()
 
-    async def detect_flavor(self) -> Flavor:
+    async def detect_flavor(self, attempts: int = 5, delay_secs: float = 2.0) -> Flavor:
         if self.settings.db_flavor in (Flavor.OPENSEARCH, Flavor.ELASTICSEARCH):
             self.flavor = Flavor(self.settings.db_flavor)
             return self.flavor
 
-        resp = await self.client.get("/")
-        resp.raise_for_status()
-        distribution = resp.json().get("version", {}).get("distribution")
-        self.flavor = Flavor.OPENSEARCH if distribution == "opensearch" else Flavor.ELASTICSEARCH
-        return self.flavor
+        last_exc: httpx.HTTPError | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = await self.client.get("/")
+                resp.raise_for_status()
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                logger.warning("DB probe failed (attempt %d/%d): %s", attempt, attempts, exc)
+                if attempt < attempts:
+                    await asyncio.sleep(delay_secs)
+                continue
+
+            distribution = resp.json().get("version", {}).get("distribution")
+            self.flavor = Flavor.OPENSEARCH if distribution == "opensearch" else Flavor.ELASTICSEARCH
+            logger.info("Detected DB flavor: %s", self.flavor.value)
+            return self.flavor
+
+        assert last_exc is not None
+        raise last_exc
 
     async def count(self, indices: list[str], query: dict[str, Any]) -> int:
         indices_csv = ",".join(indices)

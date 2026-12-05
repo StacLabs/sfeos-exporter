@@ -2,13 +2,254 @@ openapi: 3.1.0
 info:
   title: sfeos-exporter internal API
   version: 1.0.0
+  description: >-
+    Internal API for content-addressed STAC export jobs. The upstream STAC API
+    compiles search params into native Elasticsearch/OpenSearch query DSL,
+    computes a canonical query_hash, and submits it here. No authentication —
+    deploy on a private network behind the STAC API only.
 paths:
   /healthz:
     get:
       summary: Health check
+      operationId: healthz
+      responses:
+        "200":
+          description: Service is healthy and export_dir is writable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  db_flavor: { type: string, enum: [opensearch, elasticsearch] }
+
   /internal/v1/exports:
     post:
       summary: Submit export job
+      operationId: createExport
+      description: >-
+        Idempotent: identical canonical payloads share a job (singleflight).
+        Returns 200 when the export completed within wait_secs, 202 otherwise.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExportRequest" }
+      responses:
+        "200":
+          description: Export ready (or failed terminal state — inspect `state`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportJobStatus" }
+        "202":
+          description: Job accepted, still queued or running
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds before re-polling }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportJobStatus" }
+        "400":
+          description: Invalid query_hash format or HashMismatch
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Validation error, EmptyResultSet, or ItemLimitExceeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "502":
+          description: BackendError (count preflight) or ExportFailed job state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: QueueFull
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "507":
+          description: DiskFull job state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportJobStatus" }
+
   /internal/v1/exports/{query_hash}:
     get:
       summary: Get export job status
+      operationId: getExportStatus
+      parameters:
+        - name: query_hash
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200":
+          description: Job status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportJobStatus" }
+        "404":
+          description: Unknown or expired job
+
+  /exports/{query_hash}/status:
+    get:
+      summary: Public job status (optionally redirects to the file)
+      operationId: publicStatus
+      parameters:
+        - name: query_hash
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-f0-9]{64}$" }
+        - name: redirect
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Job status
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportJobStatus" }
+        "303":
+          description: Export ready and redirect=true — Location points to the file
+          headers:
+            Location: { schema: { type: string } }
+        "404":
+          description: Unknown or expired job
+
+  /exports/{filename}:
+    get:
+      summary: Download an export file (HTTP Range, single- and multi-range)
+      operationId: downloadExport
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-f0-9]{64}\\.(parquet|fgb|ndjson)$" }
+        - name: Range
+          in: header
+          schema: { type: string, example: "bytes=0-1048575" }
+        - name: If-None-Match
+          in: header
+          schema: { type: string }
+        - name: If-Range
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: Full file body
+          headers:
+            ETag: { schema: { type: string } }
+            Accept-Ranges: { schema: { type: string } }
+            Cache-Control: { schema: { type: string } }
+        "206":
+          description: >-
+            Partial content — single range returns the body with Content-Range;
+            multi-range returns multipart/byteranges
+          headers:
+            Content-Range: { schema: { type: string } }
+        "304":
+          description: Not modified (ETag match)
+        "400":
+          description: Malformed Range header
+        "404":
+          description: Unknown or expired file
+        "416":
+          description: Range not satisfiable
+          headers:
+            Content-Range: { schema: { type: string, example: "bytes */12345" } }
+    head:
+      summary: File metadata / range probe
+      operationId: headExport
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-f0-9]{64}\\.(parquet|fgb|ndjson)$" }
+        - name: Range
+          in: header
+          schema: { type: string }
+      responses:
+        "200": { description: File exists }
+        "206": { description: Range satisfiable }
+        "404": { description: Unknown or expired file }
+        "416": { description: Range not satisfiable }
+
+components:
+  schemas:
+    ExportRequest:
+      type: object
+      required: [query_hash, format, indices, query]
+      properties:
+        query_hash:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: SHA-256 of the canonical payload — see hashing.compute_query_hash
+        schema_version: { type: integer, default: 1 }
+        format: { type: string, enum: [parquet, fgb, ndjson] }
+        indices:
+          type: array
+          minItems: 1
+          items: { type: string }
+        query:
+          type: object
+          description: Native ES/OS query DSL
+        sort:
+          type: array
+          items: { type: object }
+          default: [{ _shard_doc: asc }]
+        fields:
+          type: object
+          properties:
+            include: { type: array, items: { type: string }, default: [] }
+            exclude: { type: array, items: { type: string }, default: [] }
+        normalization:
+          type: object
+          properties:
+            strip_link_rels: { type: array, items: { type: string }, default: [] }
+            strip_root_fields: { type: array, items: { type: string }, default: [] }
+        max_items: { type: integer, default: 500000, exclusiveMinimum: 0, maximum: 10000000 }
+        wait_secs: { type: integer, default: 15, minimum: 0, maximum: 300 }
+
+    ExportJobStatus:
+      type: object
+      required: [query_hash, format, extension, media_type, state, download_path, status_path, created_at]
+      properties:
+        query_hash: { type: string }
+        format: { type: string, enum: [parquet, fgb, ndjson] }
+        extension: { type: string }
+        media_type: { type: string }
+        state: { type: string, enum: [queued, running, ready, failed] }
+        progress_pct: { type: integer }
+        item_count: { type: integer }
+        estimated_items: { type: integer, nullable: true }
+        file_size_bytes: { type: integer, nullable: true }
+        download_path: { type: string }
+        status_path: { type: string }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, nullable: true }
+        retry_after_secs: { type: integer, nullable: true }
+        error: { $ref: "#/components/schemas/ErrorEnvelope", nullable: true }
+
+    ErrorEnvelope:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - HashMismatch
+            - EmptyResultSet
+            - ItemLimitExceeded
+            - QueueFull
+            - BackendError
+            - ExportFailed
+            - ExportCancelled
+            - DiskWriteError
+            - DiskFull
+        message: { type: string }
+        details: { type: object, nullable: true }

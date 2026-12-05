@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Structured logging across the export lifecycle (job start/ready/failed,
+  sweeper actions, DB flavor detection and probe retries)
+- Real `progress_pct`/`item_count` reporting while a job is running
+- `ETag` conditional requests (`If-None-Match` → 304, `If-Range`), and
+  `Content-Disposition` on export downloads
+- Request validation for `indices` (non-empty, safe characters), `max_items`
+  (`> 0`), and `wait_secs` (`0–300`)
+- Sweeper now also removes orphaned DuckDB spill files under `.duckdb_tmp`
+- Startup retries the DB flavor probe (5 attempts, 2s apart) instead of failing
+  immediately; in-flight export tasks are cancelled and drained on shutdown
+- `.dockerignore` and a complete `openapi-internal-v1.yaml`
+
+### Fixed
+
+- `Range` requests whose `end` exceeds file size are now clamped per RFC 9110
+  (206) instead of returning 416 — fixes interop with GeoParquet readers that
+  over-request tail bytes
+- Range serving now delegates to `FileResponse`: responses stream in chunks
+  (optionally via `sendfile`) instead of buffering the whole range in memory
+  on the event loop, and multi-range requests get a proper
+  `multipart/byteranges` 206 instead of 416
+- `db.count` preflight failures now return a structured `BackendError` 502
+  instead of a bare 500
+- `canonical_hash_payload` no longer raises `KeyError` when `max_items` is
+  omitted client-side (defaults to 500000, matching the request model)
+- Disk-full detection uses `errno.ENOSPC` instead of string matching; cancelled
+  export tasks transition to `ExportCancelled` instead of being stuck `running`
+
 ### Changed
 
 - GeoParquet exports now write `GEOPARQUET_VERSION 'BOTH'`: the geometry column carries

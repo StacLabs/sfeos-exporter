@@ -1,5 +1,6 @@
 import hashlib
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
@@ -112,6 +113,97 @@ def test_export_and_range(monkeypatch, fmt):
             assert len(ranged.content) == 16
 
             _verify_export(tmp, path.rsplit("/", 1)[-1], fmt)
+
+
+@contextmanager
+def _app_client(monkeypatch, tmp: str):
+    monkeypatch.setenv("EXPORT_DIR", tmp)
+    monkeypatch.setenv("VERIFY_QUERY_HASH", "true")
+    monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
+
+    from sfeos_exporter.main import create_app
+
+    app = create_app()
+
+    async def fake_count(indices, query):
+        return 1
+
+    async def fake_iterate(req, max_items):
+        yield SAMPLE_DOC
+
+    with TestClient(app) as client:
+        app.state.db.count = fake_count
+        app.state.db.iterate_sources = fake_iterate
+        yield client
+
+
+def test_range_edge_cases(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp, _app_client(monkeypatch, tmp) as client:
+        from sfeos_exporter.hashing import compute_query_hash
+
+        payload = _payload("ndjson", "")
+        payload["query_hash"] = compute_query_hash(payload)
+        res = client.post("/internal/v1/exports", json=payload)
+        assert res.status_code == 200
+        path = res.json()["download_path"]
+
+        full = client.get(path)
+        total = len(full.content)
+        etag = full.headers["etag"]
+
+        clamped = client.get(path, headers={"Range": f"bytes=0-{total + 9999}"})
+        assert clamped.status_code == 206
+        assert clamped.headers["content-range"] == f"bytes 0-{total - 1}/{total}"
+        assert clamped.content == full.content
+
+        suffix = client.get(path, headers={"Range": "bytes=-16"})
+        assert suffix.status_code == 206
+        assert suffix.content == full.content[-16:]
+
+        multi = client.get(path, headers={"Range": "bytes=0-3,8-11"})
+        assert multi.status_code == 206
+        assert multi.headers["content-type"].startswith("multipart/byteranges")
+
+        malformed = client.get(path, headers={"Range": "bytes=banana"})
+        assert malformed.status_code == 400
+
+        unsatisfiable = client.get(path, headers={"Range": f"bytes={total + 1}-{total + 10}"})
+        assert unsatisfiable.status_code == 416
+        assert unsatisfiable.headers["content-range"] == f"bytes */{total}"
+
+        not_modified = client.get(path, headers={"If-None-Match": etag})
+        assert not_modified.status_code == 304
+
+        stale_if_range = client.get(path, headers={"Range": "bytes=0-3", "If-Range": '"stale"'})
+        assert stale_if_range.status_code == 200
+
+        ok_if_range = client.get(path, headers={"Range": "bytes=0-3", "If-Range": etag})
+        assert ok_if_range.status_code == 206
+        assert ok_if_range.content == full.content[:4]
+
+
+def test_request_validation(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        monkeypatch.setenv("EXPORT_DIR", tmp)
+        monkeypatch.setenv("VERIFY_QUERY_HASH", "false")
+        monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
+
+        from sfeos_exporter.main import create_app
+
+        app = create_app()
+        with TestClient(app) as client:
+            for overrides in (
+                {"indices": []},
+                {"indices": ["bad/index"]},
+                {"indices": ["a,b"]},
+                {"max_items": 0},
+                {"wait_secs": -1},
+                {"wait_secs": 9999},
+            ):
+                payload = _payload("ndjson", "a" * 64)
+                payload.update(overrides)
+                res = client.post("/internal/v1/exports", json=payload)
+                assert res.status_code == 422, overrides
 
 
 def test_hash_mismatch(monkeypatch):

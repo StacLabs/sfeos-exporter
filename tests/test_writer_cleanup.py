@@ -25,12 +25,15 @@ def test_cleanup_stale_files(tmp_path):
     _touch(tmp_path / f"{active_hash}.parquet", 7200)
     _touch(tmp_path / f".{active_hash}.stage.ndjson", 7200)
     _touch(tmp_path / f"{fresh_hash}.fgb", 10)
-    (tmp_path / ".duckdb_tmp").mkdir()
+    duck_tmp = tmp_path / ".duckdb_tmp"
+    duck_tmp.mkdir()
+    _touch(duck_tmp / "stale-spill.tmp", 7200)
+    _touch(duck_tmp / "fresh-spill.tmp", 10)
     (tmp_path / "unrelated.txt").write_text("keep")
 
     removed = writer.cleanup_stale_files(3600, {active_hash})
 
-    assert removed == 3
+    assert removed == 4
     assert not (tmp_path / f"{stale_hash}.parquet").exists()
     assert not (tmp_path / f"{stale_hash}.ndjson.tmp").exists()
     assert not (tmp_path / f".{stale_hash}.stage.ndjson").exists()
@@ -39,3 +42,5 @@ def test_cleanup_stale_files(tmp_path):
     assert (tmp_path / f"{fresh_hash}.fgb").exists()
     assert (tmp_path / "unrelated.txt").exists()
     assert (tmp_path / ".duckdb_tmp").exists()
+    assert not (duck_tmp / "stale-spill.tmp").exists()
+    assert (duck_tmp / "fresh-spill.tmp").exists()
