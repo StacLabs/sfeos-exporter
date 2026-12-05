@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+import errno
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 
 from .config import Settings
@@ -16,7 +21,22 @@ from .range_static import FILENAME_RE, serve_export_file
 from .security import QUERY_HASH_RE, validate_query_hash
 from .writer import FORMAT_DETAILS, ExportWriter
 
-_EXPORT_TASKS: set[asyncio.Task] = set()
+logger = logging.getLogger(__name__)
+
+
+async def _track_progress(
+    registry: JobRegistry,
+    query_hash: str,
+    docs: AsyncIterator[dict[str, Any]],
+    total: int,
+) -> AsyncIterator[dict[str, Any]]:
+    emitted = 0
+    async for doc in docs:
+        emitted += 1
+        if emitted % 1000 == 0:
+            await registry.set_progress(query_hash, emitted, total)
+        yield doc
+    await registry.set_progress(query_hash, emitted, total)
 
 
 async def _run_export(
@@ -25,19 +45,28 @@ async def _run_export(
     db: DBClient,
     req: ExportRequest,
     effective_max_items: int,
+    estimated_items: int,
 ) -> None:
     async with registry.semaphore:
         await registry.set_running(req.query_hash)
+        logger.info("export %s running (format=%s)", req.query_hash[:12], req.format)
         try:
-            docs = db.iterate_sources(req, effective_max_items)
+            total = min(estimated_items, effective_max_items)
+            docs = _track_progress(registry, req.query_hash, db.iterate_sources(req, effective_max_items), total)
             out, count = await writer.write(req.query_hash, req.format, docs)
             await registry.set_ready(req.query_hash, count, out.stat().st_size)
+            logger.info("export %s ready: %d items, %d bytes", req.query_hash[:12], count, out.stat().st_size)
+        except asyncio.CancelledError:
+            logger.warning("export %s cancelled", req.query_hash[:12])
+            with suppress(Exception):
+                await registry.set_failed(req.query_hash, "ExportCancelled", "Export task cancelled")
+            raise
         except OSError as exc:
-            code = "DiskWriteError"
-            if "No space" in str(exc):
-                code = "DiskFull"
+            code = "DiskFull" if exc.errno == errno.ENOSPC else "DiskWriteError"
+            logger.exception("export %s failed: %s", req.query_hash[:12], code)
             await registry.set_failed(req.query_hash, code, str(exc))
         except Exception as exc:
+            logger.exception("export %s failed", req.query_hash[:12])
             await registry.set_failed(req.query_hash, "ExportFailed", str(exc))
 
 
@@ -97,6 +126,7 @@ async def _cached_status_if_fresh(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     settings = Settings()
     export_dir = Path(settings.export_dir)
     await asyncio.to_thread(export_dir.mkdir, parents=True, exist_ok=True)
@@ -109,6 +139,7 @@ async def lifespan(app: FastAPI):
     app.state.db = db
     app.state.registry = JobRegistry(settings.export_max_concurrent, settings.export_ttl_secs)
     app.state.writer = ExportWriter(settings)
+    app.state.export_tasks = set()
 
     async def cleaner() -> None:
         while True:
@@ -122,11 +153,17 @@ async def lifespan(app: FastAPI):
             )
 
     cleaner_task = asyncio.create_task(cleaner())
+    logger.info("exporter ready (export_dir=%s, flavor=%s)", export_dir, db.flavor.value)
 
     try:
         yield
     finally:
         cleaner_task.cancel()
+        tasks: set[asyncio.Task] = app.state.export_tasks
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         await db.close()
 
 
@@ -138,8 +175,8 @@ def create_app() -> FastAPI:
         settings: Settings = app.state.settings
         flavor = app.state.db.flavor.value
         probe = Path(settings.export_dir) / ".healthcheck"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink(missing_ok=True)
+        await asyncio.to_thread(probe.write_text, "ok", encoding="utf-8")
+        await asyncio.to_thread(probe.unlink, missing_ok=True)
         return {"status": "ok", "db_flavor": flavor}
 
     @app.post("/internal/v1/exports", response_model=ExportJobStatus)
@@ -179,7 +216,15 @@ def create_app() -> FastAPI:
                     detail=ErrorEnvelope(code="QueueFull", message="Job queue full").model_dump(),
                 )
 
-            count = await db.count(req.indices, req.query)
+            try:
+                count = await db.count(req.indices, req.query)
+            except httpx.HTTPError as exc:
+                logger.warning("count preflight failed for %s: %s", req.query_hash[:12], exc)
+                raise HTTPException(
+                    status_code=502,
+                    detail=ErrorEnvelope(code="BackendError", message="Upstream count request failed").model_dump(),
+                ) from exc
+
             if count == 0:
                 raise HTTPException(
                     status_code=422,
@@ -198,9 +243,10 @@ def create_app() -> FastAPI:
             status = _build_status(req.query_hash, req.format, "queued", count, settings.export_ttl_secs)
             job, created = await registry.get_or_create(status)
             if created:
-                task = asyncio.create_task(_run_export(registry, writer, db, req, effective_max_items))
-                _EXPORT_TASKS.add(task)
-                task.add_done_callback(_EXPORT_TASKS.discard)
+                task = asyncio.create_task(_run_export(registry, writer, db, req, effective_max_items, count))
+                tasks: set[asyncio.Task] = app.state.export_tasks
+                tasks.add(task)
+                task.add_done_callback(tasks.discard)
 
         if req.wait_secs > 0:
             try:

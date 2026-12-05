@@ -55,6 +55,13 @@ docker pull ghcr.io/staclabs/sfeos-exporter:latest
 docker run -e DB_URL=http://opensearch:9200 -p 8001:8001 ghcr.io/staclabs/sfeos-exporter:latest
 ```
 
+## Security
+
+The exporter has **no authentication** — it is designed to sit behind a trusted STAC API
+on a private network. Do not expose `/internal/*` or the `/exports/*` download routes
+publicly. `verify_query_hash` provides request integrity (rejecting payloads that don't
+match their declared `query_hash`), not authorization.
+
 ## Architecture
 
 The exporter separates **query compilation** from **materialization and serving**. The upstream STAC API (SFEOS) compiles STAC filter/search params into native Elasticsearch/OpenSearch query DSL, computes a canonical `query_hash`, and calls `POST /internal/v1/exports`. The exporter never sees STAC filter syntax — only `{indices, query, sort, fields, normalization, format}`.
@@ -70,7 +77,7 @@ STAC API ──POST /internal/v1/exports──▶ count preflight ──▶ queu
 - **Content-addressed jobs** — `compute_query_hash` canonicalizes the request payload (sorted keys, sorted-unique arrays, number normalization) into a SHA-256. Identical queries produce identical filenames, so repeated requests deduplicate through the `JobRegistry` singleflight and hit the on-disk freshness cache. `verify_query_hash` rejects payloads whose hash doesn't match.
 - **Backend read** — `DBClient` opens a point-in-time and pages with `search_after` in `export_batch_size` chunks, applying `_source` include/exclude filtering (STAC-required fields are always kept) while stripping configured root fields and link rels.
 - **DuckDB materialization** — for `parquet` and `fgb`, documents stream to a staged NDJSON file, then `COPY (SELECT * FROM read_ndjson_auto(...)) TO ...` runs in a worker thread via `asyncio.to_thread` so the event loop stays free. DuckDB infers the schema directly from JSON. `parquet` loads the `spatial` extension and converts GeoJSON geometry to a `GEOMETRY` column written with `GEOPARQUET_VERSION 'BOTH'` — the native Parquet `GEOMETRY` logical type plus GeoParquet v1 `geo` kv metadata — so both GeoParquet 1.x- and 2.0-aware readers can consume the files while `properties` stays a struct column. `fgb` writes through the GDAL driver with `ST_GeomFromGeoJSON`, a spatial index, `properties` flattened into typed columns, and `assets`/`links` serialized as JSON strings. `ndjson` skips DuckDB entirely — pure `orjson` streaming. Every format writes to `*.tmp` then `os.replace`, so downloads never observe a partial file. `duckdb_threads`, `duckdb_memory_limit`, and the spill directory (`export_dir/.duckdb_tmp`) are configurable.
-- **Serving** — `GET /exports/{query_hash}.{ext}` supports single-range HTTP `Range` requests (what GeoParquet/FlatGeobuf readers use to fetch row groups over HTTP), `ETag`, and `Cache-Control` derived from the remaining TTL.
+- **Serving** — `GET /exports/{query_hash}.{ext}` supports HTTP `Range` requests (single- and multi-range, what GeoParquet/FlatGeobuf readers use to fetch row groups over HTTP), `ETag` conditional requests, and `Cache-Control` derived from the remaining TTL.
 - **Lifecycle** — a semaphore caps `export_max_concurrent` jobs; a 30s sweeper evicts expired registry entries and deletes stale export/`.tmp`/`.stage` artifacts older than `export_ttl_secs`, skipping files belonging to active jobs.
 
 ## Integration sketch (SFEOS, stac-os-rs, stac-server)

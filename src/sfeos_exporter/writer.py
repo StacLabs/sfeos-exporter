@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import shutil
@@ -13,6 +14,8 @@ import orjson
 
 from .config import Settings
 from .security import safe_export_path, validate_query_hash
+
+logger = logging.getLogger(__name__)
 
 FORMAT_DETAILS = {
     "parquet": ("parquet", "application/vnd.apache.parquet"),
@@ -45,7 +48,8 @@ class ExportWriter:
     def cleanup_stale_files(self, ttl_secs: int, active_hashes: set[str]) -> int:
         cutoff = time.time() - ttl_secs
         removed = 0
-        for path in Path(self.settings.export_dir).iterdir():
+        export_dir = Path(self.settings.export_dir)
+        for path in export_dir.iterdir():
             match = _ARTIFACT_RE.match(path.name)
             if not match or match.group(2) not in _ARTIFACT_SUFFIXES:
                 continue
@@ -63,6 +67,19 @@ class ExportWriter:
                 removed += 1
             except OSError:
                 continue
+
+        duck_tmp = export_dir / ".duckdb_tmp"
+        if duck_tmp.is_dir():
+            for path in duck_tmp.iterdir():
+                try:
+                    if path.is_file() and path.stat().st_mtime <= cutoff:
+                        path.unlink()
+                        removed += 1
+                except OSError:
+                    continue
+
+        if removed:
+            logger.info("Sweeper removed %d stale artifact(s)", removed)
         return removed
 
     async def write(

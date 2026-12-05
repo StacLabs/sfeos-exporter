@@ -38,6 +38,13 @@ class JobRegistry:
             job = self._jobs[query_hash]
             job.status.state = "running"
 
+    async def set_progress(self, query_hash: str, emitted: int, total: int) -> None:
+        async with self._lock:
+            job = self._jobs.get(query_hash)
+            if job and job.status.state == "running" and total > 0:
+                job.status.item_count = emitted
+                job.status.progress_pct = min(99, emitted * 100 // total)
+
     async def set_ready(self, query_hash: str, item_count: int, file_size_bytes: int) -> None:
         async with self._lock:
             job = self._jobs[query_hash]
