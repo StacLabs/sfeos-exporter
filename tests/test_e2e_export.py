@@ -114,6 +114,10 @@ def test_export_and_range(monkeypatch, fmt):
 
             _verify_export(tmp, path.rsplit("/", 1)[-1], fmt)
 
+            repeat = client.post("/internal/v1/exports", json=payload)
+            assert repeat.status_code == 200
+            assert repeat.json()["item_count"] == 1
+
 
 @contextmanager
 def _app_client(monkeypatch, tmp: str):

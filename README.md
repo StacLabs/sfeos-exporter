@@ -61,9 +61,14 @@ docker run -e DB_URL=http://opensearch:9200 -p 8001:8001 ghcr.io/staclabs/sfeos-
 ## Security
 
 The exporter has **no authentication** — it is designed to sit behind a trusted STAC API
-on a private network. Do not expose `/internal/*`, `/metrics`, or the `/exports/*`
-download routes publicly. `verify_query_hash` provides request integrity (rejecting
-payloads that don't match their declared `query_hash`), not authorization.
+on a private network. Only `/exports/*` (the content-addressed download and status
+routes) should be reachable by clients — the 64-hex `query_hash` acts as an unguessable
+capability token. `/internal/*`, `/metrics`, and `/healthz` are internal-only and must
+not be exposed publicly. When proxying `/exports/*` under the STAC API's origin, pass
+`Range`/`Content-Range`/`ETag`/`Cache-Control` through unmodified and do not buffer
+responses — GeoParquet/FlatGeobuf readers issue real range requests.
+`verify_query_hash` provides request integrity (rejecting payloads that don't match
+their declared `query_hash`), not authorization.
 
 ## Logging
 
@@ -85,19 +90,18 @@ labeled by method, route template, and status class — `/healthz` and `/metrics
 excluded. Exporter-specific metrics:
 
 - `export_jobs_total{format,state}` — jobs by terminal state (ready/failed/cancelled)
-- `export_duration_seconds{format}` — build duration histogram
+- `export_duration_seconds{format,state}` — build duration histogram by terminal state
 - `export_items_total{format}` — STAC items written
 - `export_file_size_bytes{format}` — output size histogram
 - `export_active_jobs{state}` — queued/running gauge
 - `db_request_duration_seconds{operation,status}` — ES/OS request latency
   (`count`, `open_pit`, `page_search`, `close_pit`, `detect_flavor`) and error rate
 
-Duration, item, and size metrics are recorded for successful builds only; failures show
-up in `export_jobs_total{state="failed"}` and `db_request_duration_seconds{status="error"}`.
+Item and size metrics are recorded for successful builds only; duration is recorded per
+terminal state, so slow failures are visible too.
 
 Labels stay low-cardinality by design (`query_hash` is never a label). The registry is
-per-process — run a single uvicorn worker or configure `prometheus_client` multiprocess
-mode if scaling out.
+per-process — see the single-worker note under [Architecture](#architecture).
 
 Example alerting rules (down-instance detection, export failure rate, queue saturation,
 backend latency/errors) ship in [`deploy/alerts.yaml`](deploy/alerts.yaml).
@@ -118,7 +122,8 @@ STAC API ──POST /internal/v1/exports──▶ count preflight ──▶ queu
 - **Backend read** — `DBClient` opens a point-in-time and pages with `search_after` in `export_batch_size` chunks, applying `_source` include/exclude filtering (STAC-required fields are always kept) while stripping configured root fields and link rels.
 - **DuckDB materialization** — for `parquet` and `fgb`, documents stream to a staged NDJSON file, then `COPY (SELECT * FROM read_ndjson_auto(...)) TO ...` runs in a worker thread via `asyncio.to_thread` so the event loop stays free. DuckDB infers the schema directly from JSON. `parquet` loads the `spatial` extension and converts GeoJSON geometry to a `GEOMETRY` column written with `GEOPARQUET_VERSION 'BOTH'` — the native Parquet `GEOMETRY` logical type plus GeoParquet v1 `geo` kv metadata — so both GeoParquet 1.x- and 2.0-aware readers can consume the files while `properties` stays a struct column. `fgb` writes through the GDAL driver with `ST_GeomFromGeoJSON`, a spatial index, `properties` flattened into typed columns, and `assets`/`links` serialized as JSON strings. `ndjson` skips DuckDB entirely — pure `orjson` streaming. Every format writes to `*.tmp` then `os.replace`, so downloads never observe a partial file. `duckdb_threads`, `duckdb_memory_limit`, and the spill directory (`export_dir/.duckdb_tmp`) are configurable.
 - **Serving** — `GET /exports/{query_hash}.{ext}` supports HTTP `Range` requests (single- and multi-range, what GeoParquet/FlatGeobuf readers use to fetch row groups over HTTP), `ETag` conditional requests, and `Cache-Control` derived from the remaining TTL.
-- **Lifecycle** — a semaphore caps `export_max_concurrent` jobs; a 30s sweeper evicts expired registry entries and deletes stale export/`.tmp`/`.stage` artifacts older than `export_ttl_secs`, skipping files belonging to active jobs.
+- **Lifecycle** — a semaphore caps `export_max_concurrent` jobs; a 30s sweeper evicts expired registry entries and deletes stale export/`.tmp`/`.stage`/`.meta` artifacts older than `export_ttl_secs`, skipping files belonging to active jobs.
+- **Single process** — job deduplication (singleflight), the on-disk freshness cache, and the metrics registry are all in-process, so run **one uvicorn worker** (`--workers 1`, the default). Replicas behind a load balancer still work — content-addressed filenames make duplicate exports idempotent, just wasteful — but shared dedup, accurate queue gauges, and meaningful `/metrics` require one process or `prometheus_client` multiprocess mode.
 
 ## Integration sketch (SFEOS, stac-os-rs, stac-server)
 

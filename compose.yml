@@ -12,7 +12,7 @@ services:
       EXPORT_TTL_SECS: 3600
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-text}
-      DUCKDB_LOG_LEVEL: ${DUCKDB_LOG_LEVEL:-INFO}
+      DUCKDB_LOG_LEVEL: ${DUCKDB_LOG_LEVEL:-WARNING}
     ports:
       - "127.0.0.1:8001:8001"
     volumes:

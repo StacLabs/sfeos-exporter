@@ -38,7 +38,7 @@ EXPORT_JOBS_TOTAL = Counter(
 EXPORT_DURATION_SECONDS = Histogram(
     "export_duration_seconds",
     "Export build duration in seconds",
-    ["format"],
+    ["format", "state"],
     buckets=(1, 5, 15, 30, 60, 120, 300, 600, 1200, 2400, 3600),
 )
 EXPORT_ITEMS_TOTAL = Counter(

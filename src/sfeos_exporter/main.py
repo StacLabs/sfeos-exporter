@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import orjson
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 
 from .config import Settings
@@ -26,8 +27,8 @@ from .metrics import (
 )
 from .models import ErrorEnvelope, ExportJobStatus, ExportRequest
 from .observability import RequestLogMiddleware, configure_logging
-from .range_static import FILENAME_RE, serve_export_file
-from .security import QUERY_HASH_RE, validate_query_hash
+from .range_static import serve_export_file
+from .security import QUERY_HASH_RE
 from .writer import FORMAT_DETAILS, ExportWriter
 
 logger = logging.getLogger(__name__)
@@ -80,12 +81,13 @@ async def _run_export(
                 },
             )
             EXPORT_JOBS_TOTAL.labels(format=req.format, state="ready").inc()
-            EXPORT_DURATION_SECONDS.labels(format=req.format).observe(time.perf_counter() - started)
+            EXPORT_DURATION_SECONDS.labels(format=req.format, state="ready").observe(time.perf_counter() - started)
             EXPORT_ITEMS_TOTAL.labels(format=req.format).inc(count)
             EXPORT_FILE_BYTES.labels(format=req.format).observe(size)
         except asyncio.CancelledError:
             logger.warning("export %s cancelled", req.query_hash[:12], extra=log_extra)
             EXPORT_JOBS_TOTAL.labels(format=req.format, state="cancelled").inc()
+            EXPORT_DURATION_SECONDS.labels(format=req.format, state="cancelled").observe(time.perf_counter() - started)
             with suppress(Exception):
                 await registry.set_failed(req.query_hash, "ExportCancelled", "Export task cancelled")
             raise
@@ -93,10 +95,12 @@ async def _run_export(
             code = "DiskFull" if exc.errno == errno.ENOSPC else "DiskWriteError"
             logger.exception("export %s failed: %s", req.query_hash[:12], code, extra=log_extra)
             EXPORT_JOBS_TOTAL.labels(format=req.format, state="failed").inc()
+            EXPORT_DURATION_SECONDS.labels(format=req.format, state="failed").observe(time.perf_counter() - started)
             await registry.set_failed(req.query_hash, code, str(exc))
         except Exception as exc:
             logger.exception("export %s failed", req.query_hash[:12], extra=log_extra)
             EXPORT_JOBS_TOTAL.labels(format=req.format, state="failed").inc()
+            EXPORT_DURATION_SECONDS.labels(format=req.format, state="failed").observe(time.perf_counter() - started)
             await registry.set_failed(req.query_hash, "ExportFailed", str(exc))
 
 
@@ -140,13 +144,17 @@ async def _cached_status_if_fresh(
     if datetime.now(UTC) - mtime > timedelta(seconds=ttl_secs):
         return None
 
+    item_count = 0
+    with suppress(OSError, ValueError):
+        item_count = int(orjson.loads(out.with_name(out.name + ".meta").read_bytes()).get("item_count", 0))
+
     status = _build_status(
         query_hash=query_hash,
         fmt=fmt,
         state="ready",
         estimated_items=None,
         ttl_secs=ttl_secs,
-        item_count=0,
+        item_count=item_count,
         file_size_bytes=out.stat().st_size,
     )
     status.created_at = mtime
@@ -216,11 +224,6 @@ def create_app() -> FastAPI:
         registry: JobRegistry = app.state.registry
         writer: ExportWriter = app.state.writer
         db: DBClient = app.state.db
-
-        try:
-            validate_query_hash(req.query_hash)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if settings.verify_query_hash:
             computed = compute_query_hash(req.model_dump())
@@ -348,8 +351,6 @@ def create_app() -> FastAPI:
 
     @app.api_route("/exports/{filename}", methods=["GET", "HEAD"])
     async def download_export(filename: str, request: Request) -> Response:
-        if not FILENAME_RE.match(filename):
-            raise HTTPException(status_code=404, detail="Not found")
         settings: Settings = app.state.settings
         return await serve_export_file(request, settings.export_dir, filename, settings.export_ttl_secs)
 

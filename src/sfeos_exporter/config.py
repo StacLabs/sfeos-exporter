@@ -28,7 +28,7 @@ class Settings(BaseSettings):
 
     duckdb_threads: int = 2
     duckdb_memory_limit: str = "1GB"
-    duckdb_log_level: str = "INFO"
+    duckdb_log_level: str = "WARNING"
 
     log_level: str = "INFO"
     log_format: Literal["text", "json"] = "text"

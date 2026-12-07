@@ -30,13 +30,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`http_requests_total`, `http_request_duration_seconds`,
   `http_requests_inprogress`) labeled by route template and status class, plus
   exporter metrics — `export_jobs_total{format,state}`,
-  `export_duration_seconds`, `export_items_total`, `export_file_size_bytes`,
-  and an `export_active_jobs` queue gauge
+  `export_duration_seconds{format,state}`, `export_items_total`,
+  `export_file_size_bytes`, and an `export_active_jobs` queue gauge
 - `db_request_duration_seconds{operation,status}` histogram around every
   ES/OS call (count, open_pit, page_search, close_pit, detect_flavor) for
   backend latency/error observability
 - `deploy/alerts.yaml` — example Prometheus alerting rules: instance down,
   export failure rate, queue saturation, backend p95 latency and error rate
+
+### Changed
+
+- `export_duration_seconds` is now labeled by terminal state and observed on
+  failure/cancellation too, so slow failed builds are visible
+- `DUCKDB_LOG_LEVEL` now defaults to `WARN` — `INFO` captured DuckDB's QueryLog
+  and re-emitted every SQL statement per export
+- Cached (disk-hit) export statuses report the real `item_count`, persisted to a
+  `{hash}.{ext}.meta` sidecar at build time and swept with other stale artifacts
+
+### Fixed
+
+- `X-Request-ID` is now echoed on unhandled-exception 500 responses — the
+  middleware emits a minimal 500 before re-raising so the header is applied
+  before `ServerErrorMiddleware` logs the traceback
+- Removed a dead `validate_query_hash` call in the export route (pydantic's
+  `Field(pattern)` returns 422 before it could run) and a duplicate filename
+  check in the download route
 
 ## [0.2.0] - 2026-12-05
 

@@ -63,7 +63,7 @@ def test_active_jobs_gauge_initialized():
 
 
 def test_duckdb_logs_drain(caplog, tmp_path):
-    writer = ExportWriter(Settings(export_dir=str(tmp_path)))
+    writer = ExportWriter(Settings(export_dir=str(tmp_path), duckdb_log_level="DEBUG"))
     con = writer._duckdb_connect()
     try:
         con.execute("SELECT write_log('hello from duckdb')")

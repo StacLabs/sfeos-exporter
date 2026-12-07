@@ -18,12 +18,13 @@ from .security import safe_export_path, validate_query_hash
 logger = logging.getLogger(__name__)
 duckdb_logger = logging.getLogger("sfeos_exporter.duckdb")
 
-_DUCKDB_LOG_LEVELS = {"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"}
+_DUCKDB_LOG_LEVELS = {"TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL"}
 _DUCKDB_TO_PY_LEVEL = {
     "TRACE": logging.DEBUG,
     "DEBUG": logging.DEBUG,
     "INFO": logging.INFO,
     "WARN": logging.WARNING,
+    "WARNING": logging.WARNING,
     "ERROR": logging.ERROR,
     "FATAL": logging.CRITICAL,
 }
@@ -39,6 +40,9 @@ _ARTIFACT_SUFFIXES = {
     ".parquet",
     ".fgb",
     ".ndjson",
+    ".parquet.meta",
+    ".fgb.meta",
+    ".ndjson.meta",
     ".parquet.tmp",
     ".fgb.tmp",
     ".ndjson.tmp",
@@ -100,12 +104,19 @@ class ExportWriter:
         docs: AsyncIterator[dict],
     ) -> tuple[Path, int]:
         if fmt == "ndjson":
-            return await self._write_ndjson(query_hash, docs)
-        if fmt == "parquet":
-            return await self._write_parquet(query_hash, docs)
-        if fmt == "fgb":
-            return await self._write_fgb(query_hash, docs)
-        raise ValueError(f"Unsupported format: {fmt}")
+            out, count = await self._write_ndjson(query_hash, docs)
+        elif fmt == "parquet":
+            out, count = await self._write_parquet(query_hash, docs)
+        elif fmt == "fgb":
+            out, count = await self._write_fgb(query_hash, docs)
+        else:
+            raise ValueError(f"Unsupported format: {fmt}")
+        self._write_meta(out, count)
+        return out, count
+
+    @staticmethod
+    def _write_meta(out: Path, item_count: int) -> None:
+        out.with_name(out.name + ".meta").write_bytes(orjson.dumps({"item_count": item_count}))
 
     async def _write_ndjson(self, query_hash: str, docs: AsyncIterator[dict]) -> tuple[Path, int]:
         out = self.output_path(query_hash, "ndjson")
@@ -151,8 +162,10 @@ class ExportWriter:
         duck_tmp.mkdir(parents=True, exist_ok=True)
         con = duckdb.connect()
         log_level = str(self.settings.duckdb_log_level).upper()
+        if log_level == "WARN":
+            log_level = "WARNING"
         if log_level not in _DUCKDB_LOG_LEVELS:
-            log_level = "INFO"
+            log_level = "WARNING"
         con.execute("SET enable_logging=true")
         con.execute(f"SET logging_level='{log_level}'")
         try:

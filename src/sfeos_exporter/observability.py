@@ -16,6 +16,7 @@ import uuid
 from datetime import UTC, datetime
 
 import orjson
+from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .metrics import (
@@ -133,10 +134,12 @@ class RequestLogMiddleware:
         token = request_id_ctx.set(request_id)
         start = time.perf_counter()
         status_code = 500
+        response_started = False
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal status_code
+            nonlocal status_code, response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 status_code = message["status"]
                 message.setdefault("headers", []).append((b"x-request-id", request_id.encode("latin-1")))
             await send(message)
@@ -145,7 +148,16 @@ class RequestLogMiddleware:
         if not skip:
             HTTP_REQUESTS_INPROGRESS.labels(scope["method"]).inc()
         try:
-            await self.app(scope, receive, send_wrapper)
+            try:
+                await self.app(scope, receive, send_wrapper)
+            except Exception:
+                if not response_started:
+                    # ServerErrorMiddleware skips its own response once one has
+                    # started — emit a minimal 500 here so the response still
+                    # carries X-Request-ID, then re-raise for traceback logging.
+                    status_code = 500
+                    await PlainTextResponse("Internal Server Error", status_code=500)(scope, receive, send_wrapper)
+                raise
         finally:
             if not skip:
                 HTTP_REQUESTS_INPROGRESS.labels(scope["method"]).dec()
