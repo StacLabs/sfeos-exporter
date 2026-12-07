@@ -10,6 +10,8 @@ services:
       DB_API_KEY: ${DB_API_KEY:-}
       EXPORT_DIR: /data/exports
       EXPORT_TTL_SECS: 3600
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
     ports:
       - "127.0.0.1:8001:8001"
     volumes:

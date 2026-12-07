@@ -19,6 +19,8 @@ The following organizations have contributed time and/or funding to support the 
 - [Quick start](#quick-start)
 - [Development](#development)
 - [Running with Docker Compose](#running-with-docker-compose)
+- [Security](#security)
+- [Logging](#logging)
 - [Architecture](#architecture)
 - [Integration sketch (SFEOS, stac-os-rs, stac-server)](#integration-sketch-sfeos-stac-os-rs-stac-server)
 
@@ -61,6 +63,18 @@ The exporter has **no authentication** — it is designed to sit behind a truste
 on a private network. Do not expose `/internal/*` or the `/exports/*` download routes
 publicly. `verify_query_hash` provides request integrity (rejecting payloads that don't
 match their declared `query_hash`), not authorization.
+
+## Logging
+
+All logs go to stderr at `LOG_LEVEL` (default `INFO`) with UTC ISO-8601 timestamps.
+Every HTTP request produces one access line — method, path, status, duration, client —
+carrying an `X-Request-ID` propagated from the caller (or generated) and echoed back on
+the response, so an upstream SFEOS call can be traced through the exporter and its
+background jobs. Export lifecycle events include `query_hash`, `format`, `item_count`,
+`file_size_bytes`, and `duration_ms` as structured fields.
+
+Set `LOG_FORMAT=json` for single-line JSON records (`ts`, `level`, `logger`, `msg`,
+`request_id`, plus any extra fields and formatted exceptions) for log aggregation stacks.
 
 ## Architecture
 

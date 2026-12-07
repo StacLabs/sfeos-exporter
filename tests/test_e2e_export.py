@@ -182,6 +182,15 @@ def test_range_edge_cases(monkeypatch):
         assert ok_if_range.content == full.content[:4]
 
 
+def test_request_id_propagates(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp, _app_client(monkeypatch, tmp) as client:
+        res = client.get("/healthz", headers={"X-Request-ID": "upstream-req-42"})
+        assert res.headers["x-request-id"] == "upstream-req-42"
+
+        generated = client.get("/healthz")
+        assert len(generated.headers["x-request-id"]) == 12
+
+
 def test_request_validation(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:
         monkeypatch.setenv("EXPORT_DIR", tmp)

@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,3 +26,6 @@ class Settings(BaseSettings):
 
     duckdb_threads: int = 2
     duckdb_memory_limit: str = "1GB"
+
+    log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"

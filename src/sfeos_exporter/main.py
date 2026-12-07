@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from .db import DBClient
 from .hashing import compute_query_hash
 from .jobs import JobRegistry
 from .models import ErrorEnvelope, ExportJobStatus, ExportRequest
+from .observability import RequestLogMiddleware, configure_logging
 from .range_static import FILENAME_RE, serve_export_file
 from .security import QUERY_HASH_RE, validate_query_hash
 from .writer import FORMAT_DETAILS, ExportWriter
@@ -49,24 +51,38 @@ async def _run_export(
 ) -> None:
     async with registry.semaphore:
         await registry.set_running(req.query_hash)
-        logger.info("export %s running (format=%s)", req.query_hash[:12], req.format)
+        started = time.perf_counter()
+        log_extra = {"query_hash": req.query_hash, "format": req.format}
+        logger.info("export %s running (format=%s)", req.query_hash[:12], req.format, extra=log_extra)
         try:
             total = min(estimated_items, effective_max_items)
             docs = _track_progress(registry, req.query_hash, db.iterate_sources(req, effective_max_items), total)
             out, count = await writer.write(req.query_hash, req.format, docs)
-            await registry.set_ready(req.query_hash, count, out.stat().st_size)
-            logger.info("export %s ready: %d items, %d bytes", req.query_hash[:12], count, out.stat().st_size)
+            size = out.stat().st_size
+            await registry.set_ready(req.query_hash, count, size)
+            logger.info(
+                "export %s ready: %d items, %d bytes",
+                req.query_hash[:12],
+                count,
+                size,
+                extra={
+                    **log_extra,
+                    "item_count": count,
+                    "file_size_bytes": size,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                },
+            )
         except asyncio.CancelledError:
-            logger.warning("export %s cancelled", req.query_hash[:12])
+            logger.warning("export %s cancelled", req.query_hash[:12], extra=log_extra)
             with suppress(Exception):
                 await registry.set_failed(req.query_hash, "ExportCancelled", "Export task cancelled")
             raise
         except OSError as exc:
             code = "DiskFull" if exc.errno == errno.ENOSPC else "DiskWriteError"
-            logger.exception("export %s failed: %s", req.query_hash[:12], code)
+            logger.exception("export %s failed: %s", req.query_hash[:12], code, extra=log_extra)
             await registry.set_failed(req.query_hash, code, str(exc))
         except Exception as exc:
-            logger.exception("export %s failed", req.query_hash[:12])
+            logger.exception("export %s failed", req.query_hash[:12], extra=log_extra)
             await registry.set_failed(req.query_hash, "ExportFailed", str(exc))
 
 
@@ -126,8 +142,8 @@ async def _cached_status_if_fresh(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     settings = Settings()
+    configure_logging(settings.log_level, settings.log_format)
     export_dir = Path(settings.export_dir)
     await asyncio.to_thread(export_dir.mkdir, parents=True, exist_ok=True)
     await asyncio.to_thread(Path(export_dir, ".duckdb_tmp").mkdir, parents=True, exist_ok=True)
@@ -169,6 +185,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     app = FastAPI(title="sfeos-exporter", lifespan=lifespan)
+    app.add_middleware(RequestLogMiddleware)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -194,6 +211,12 @@ def create_app() -> FastAPI:
         if settings.verify_query_hash:
             computed = compute_query_hash(req.model_dump())
             if computed != req.query_hash:
+                logger.warning(
+                    "query_hash mismatch: got %s, computed %s",
+                    req.query_hash[:12],
+                    computed[:12],
+                    extra={"query_hash": req.query_hash, "computed_hash": computed},
+                )
                 raise HTTPException(
                     status_code=400,
                     detail=ErrorEnvelope(code="HashMismatch", message="query_hash does not match payload").model_dump(),
@@ -210,6 +233,7 @@ def create_app() -> FastAPI:
         else:
             queued = await registry.queued_or_running_count()
             if queued >= settings.export_max_queued:
+                logger.warning("job queue full (%d), rejecting %s", queued, req.query_hash[:12])
                 response.headers["Retry-After"] = "15"
                 raise HTTPException(
                     status_code=503,
@@ -243,6 +267,13 @@ def create_app() -> FastAPI:
             status = _build_status(req.query_hash, req.format, "queued", count, settings.export_ttl_secs)
             job, created = await registry.get_or_create(status)
             if created:
+                logger.info(
+                    "export %s queued (format=%s, estimated_items=%d)",
+                    req.query_hash[:12],
+                    req.format,
+                    count,
+                    extra={"query_hash": req.query_hash, "format": req.format, "estimated_items": count},
+                )
                 task = asyncio.create_task(_run_export(registry, writer, db, req, effective_max_items, count))
                 tasks: set[asyncio.Task] = app.state.export_tasks
                 tasks.add(task)

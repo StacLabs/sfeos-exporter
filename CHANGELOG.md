@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Request-logging middleware: one access line per HTTP request (method, path,
+  status, duration, client host) with an `X-Request-ID` propagated from the
+  caller or generated per request and echoed on the response; the same ID is
+  attached to every log record (including spawned export-job logs) via a
+  `request_id` context field
+- `LOG_LEVEL` and `LOG_FORMAT` settings; `LOG_FORMAT=json` emits single-line
+  JSON records (UTC ISO-8601 `ts`, `level`, `logger`, `msg`, `request_id`, all
+  `extra` fields, formatted exceptions) for log aggregation stacks. uvicorn's
+  loggers are routed through the same handler for a uniform format
+- Structured `extra` fields on export lifecycle logs (`query_hash`, `format`,
+  `estimated_items`, `item_count`, `file_size_bytes`, `duration_ms`) and on
+  queue-full/hash-mismatch warnings
+
 ## [0.2.0] - 2026-12-05
 
 ### Added
