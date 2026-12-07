@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import re
 import time
 import uuid
 from datetime import UTC, datetime
@@ -27,6 +28,11 @@ from .metrics import (
 request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 
 _METRICS_SKIP_PATHS = frozenset({"/healthz", "/metrics"})
+
+# Caller-supplied request IDs must be printable non-space ASCII, capped in
+# length — anything else is discarded for a generated ID so a malformed or
+# oversized header can't bloat or corrupt log lines.
+_REQUEST_ID_RE = re.compile(rb"[\x21-\x7e]{1,128}")
 
 _RECORD_ATTRS = set(logging.makeLogRecord({}).__dict__) | {
     "message",
@@ -64,11 +70,15 @@ class JsonFormatter(logging.Formatter):
             {
                 key: value
                 for key, value in record.__dict__.items()
-                if key not in _RECORD_ATTRS and not key.startswith("_")
+                if key not in _RECORD_ATTRS and key not in payload and not key.startswith("_")
             }
         )
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
+        elif record.exc_text:
+            payload["exception"] = record.exc_text
+        if record.stack_info:
+            payload["stack"] = record.stack_info
         return orjson.dumps(payload, default=str).decode("utf-8")
 
 
@@ -81,6 +91,10 @@ def configure_logging(log_level: str = "INFO", log_format: str = "text") -> None
         handler.setFormatter(_UtcIsoFormatter("%(asctime)s %(levelname)-5s %(name)s [req=%(request_id)s] %(message)s"))
 
     root = logging.getLogger()
+    # NOTE: this replaces every root handler each time the app lifespan runs.
+    # That's the intent for a single-process service, but be aware it detaches
+    # handlers installed by an embedding process or test harness (e.g. pytest's
+    # caplog) partway through a run.
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(log_level.upper())
@@ -115,7 +129,7 @@ class RequestLogMiddleware:
 
         headers = dict(scope.get("headers") or [])
         raw_id = headers.get(b"x-request-id")
-        request_id = raw_id.decode("latin-1") if raw_id else uuid.uuid4().hex[:12]
+        request_id = raw_id.decode("latin-1") if raw_id and _REQUEST_ID_RE.fullmatch(raw_id) else uuid.uuid4().hex[:12]
         token = request_id_ctx.set(request_id)
         start = time.perf_counter()
         status_code = 500
@@ -127,13 +141,14 @@ class RequestLogMiddleware:
                 message.setdefault("headers", []).append((b"x-request-id", request_id.encode("latin-1")))
             await send(message)
 
-        inprogress = HTTP_REQUESTS_INPROGRESS.labels(scope["method"])
-        inprogress.inc()
+        skip = scope["path"] in _METRICS_SKIP_PATHS
+        if not skip:
+            HTTP_REQUESTS_INPROGRESS.labels(scope["method"]).inc()
         try:
             await self.app(scope, receive, send_wrapper)
         finally:
-            inprogress.dec()
-            if scope["path"] not in _METRICS_SKIP_PATHS:
+            if not skip:
+                HTTP_REQUESTS_INPROGRESS.labels(scope["method"]).dec()
                 duration_s = time.perf_counter() - start
                 handler = handler_label(scope)
                 status = f"{status_code // 100}xx"

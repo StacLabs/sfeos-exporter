@@ -137,11 +137,14 @@ class DBClient:
                         "/_search/point_in_time",
                         json={"pit_id": [pit_id]},
                     )
-                    if resp.status_code >= 400:
-                        await self.client.request("DELETE", "/_search/point_in_time", json={"id": pit_id})
+                    if resp.status_code < 400:
+                        return
+                    resp = await self.client.request("DELETE", "/_search/point_in_time", json={"id": pit_id})
+                    resp.raise_for_status()
                     return
 
-                await self.client.request("DELETE", "/_pit", json={"id": pit_id})
+                resp = await self.client.request("DELETE", "/_pit", json={"id": pit_id})
+                resp.raise_for_status()
         except Exception:
             return
 

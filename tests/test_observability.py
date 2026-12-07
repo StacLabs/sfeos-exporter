@@ -4,9 +4,11 @@ import sys
 import orjson
 import pytest
 from prometheus_client import generate_latest
+from pydantic import ValidationError
 
 from sfeos_exporter.config import Settings
 from sfeos_exporter.db import _timed_db
+from sfeos_exporter.jobs import JobRegistry
 from sfeos_exporter.observability import JsonFormatter
 from sfeos_exporter.writer import ExportWriter
 
@@ -35,6 +37,29 @@ def test_json_formatter_exception():
 
     payload = orjson.loads(JsonFormatter().format(record))
     assert "ValueError: boom" in payload["exception"]
+
+
+def test_json_formatter_reserved_keys_not_overwritten():
+    record = logging.LogRecord("test", logging.WARNING, __file__, 10, "hi", (), None)
+    record.ts = "spoofed"
+    record.stack_info = "fake stack"
+
+    payload = orjson.loads(JsonFormatter().format(record))
+    assert payload["ts"].endswith("Z")
+    assert payload["stack"] == "fake stack"
+
+
+def test_log_level_validation():
+    assert Settings(log_level="debug").log_level == "DEBUG"
+    with pytest.raises(ValidationError):
+        Settings(log_level="verbose")
+
+
+def test_active_jobs_gauge_initialized():
+    JobRegistry(max_concurrent=1, ttl_secs=60)
+    body = generate_latest().decode()
+    assert 'export_active_jobs{state="queued"} 0.0' in body
+    assert 'export_active_jobs{state="running"} 0.0' in body
 
 
 def test_duckdb_logs_drain(caplog, tmp_path):

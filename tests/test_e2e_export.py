@@ -208,6 +208,9 @@ def test_request_id_propagates(monkeypatch):
         generated = client.get("/healthz")
         assert len(generated.headers["x-request-id"]) == 12
 
+        oversized = client.get("/healthz", headers={"X-Request-ID": "x" * 500})
+        assert len(oversized.headers["x-request-id"]) == 12
+
 
 def test_request_validation(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:

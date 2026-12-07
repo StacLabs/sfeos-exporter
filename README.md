@@ -61,9 +61,9 @@ docker run -e DB_URL=http://opensearch:9200 -p 8001:8001 ghcr.io/staclabs/sfeos-
 ## Security
 
 The exporter has **no authentication** — it is designed to sit behind a trusted STAC API
-on a private network. Do not expose `/internal/*` or the `/exports/*` download routes
-publicly. `verify_query_hash` provides request integrity (rejecting payloads that don't
-match their declared `query_hash`), not authorization.
+on a private network. Do not expose `/internal/*`, `/metrics`, or the `/exports/*`
+download routes publicly. `verify_query_hash` provides request integrity (rejecting
+payloads that don't match their declared `query_hash`), not authorization.
 
 ## Logging
 
@@ -91,6 +91,9 @@ excluded. Exporter-specific metrics:
 - `export_active_jobs{state}` — queued/running gauge
 - `db_request_duration_seconds{operation,status}` — ES/OS request latency
   (`count`, `open_pit`, `page_search`, `close_pit`, `detect_flavor`) and error rate
+
+Duration, item, and size metrics are recorded for successful builds only; failures show
+up in `export_jobs_total{state="failed"}` and `db_request_duration_seconds{status="error"}`.
 
 Labels stay low-cardinality by design (`query_hash` is never a label). The registry is
 per-process — run a single uvicorn worker or configure `prometheus_client` multiprocess

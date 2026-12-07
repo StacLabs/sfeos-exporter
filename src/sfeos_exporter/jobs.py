@@ -20,6 +20,9 @@ class JobRegistry:
         self._lock = asyncio.Lock()
         self.semaphore = asyncio.Semaphore(max_concurrent)
         self.ttl_secs = ttl_secs
+        # Create the labeled gauge series up front so /metrics reports 0
+        # rather than omitting export_active_jobs when idle.
+        self._refresh_gauges()
 
     def _refresh_gauges(self) -> None:
         queued = running = 0

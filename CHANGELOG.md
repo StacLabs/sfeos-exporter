@@ -11,9 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Request-logging middleware: one access line per HTTP request (method, path,
   status, duration, client host) with an `X-Request-ID` propagated from the
-  caller or generated per request and echoed on the response; the same ID is
-  attached to every log record (including spawned export-job logs) via a
-  `request_id` context field
+  caller — sanitized to printable ASCII (max 128 chars, regenerated otherwise) —
+  or generated per request and echoed on the response; the same ID is attached
+  to every log record (including spawned export-job logs) via a `request_id`
+  context field
 - `LOG_LEVEL` and `LOG_FORMAT` settings; `LOG_FORMAT=json` emits single-line
   JSON records (UTC ISO-8601 `ts`, `level`, `logger`, `msg`, `request_id`, all
   `extra` fields, formatted exceptions) for log aggregation stacks. uvicorn's
