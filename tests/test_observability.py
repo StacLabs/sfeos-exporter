@@ -3,7 +3,9 @@ import sys
 
 import orjson
 
+from sfeos_exporter.config import Settings
 from sfeos_exporter.observability import JsonFormatter
+from sfeos_exporter.writer import ExportWriter
 
 
 def test_json_formatter_fields():
@@ -30,3 +32,19 @@ def test_json_formatter_exception():
 
     payload = orjson.loads(JsonFormatter().format(record))
     assert "ValueError: boom" in payload["exception"]
+
+
+def test_duckdb_logs_drain(caplog, tmp_path):
+    writer = ExportWriter(Settings(export_dir=str(tmp_path)))
+    con = writer._duckdb_connect()
+    try:
+        con.execute("SELECT write_log('hello from duckdb')")
+        with caplog.at_level(logging.INFO, logger="sfeos_exporter.duckdb"):
+            writer._drain_duckdb_logs(con, "a" * 64)
+    finally:
+        con.close()
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("hello from duckdb" in m for m in messages)
+    record = next(r for r in caplog.records if "hello from duckdb" in r.getMessage())
+    assert record.query_hash == "a" * 64

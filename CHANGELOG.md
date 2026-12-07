@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured `extra` fields on export lifecycle logs (`query_hash`, `format`,
   `estimated_items`, `item_count`, `file_size_bytes`, `duration_ms`) and on
   queue-full/hash-mismatch warnings
+- DuckDB's internal log buffer is drained after each Parquet/FlatGeobuf build
+  and re-emitted through Python logging (`sfeos_exporter.duckdb` logger,
+  `DUCKDB_LOG_LEVEL` to control verbosity), so GDAL/spatial diagnostics land in
+  the same structured stream with the job's `query_hash` and `request_id`
 
 ## [0.2.0] - 2026-12-05
 
