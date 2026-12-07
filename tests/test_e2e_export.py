@@ -182,6 +182,24 @@ def test_range_edge_cases(monkeypatch):
         assert ok_if_range.content == full.content[:4]
 
 
+def test_metrics_endpoint(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp, _app_client(monkeypatch, tmp) as client:
+        from sfeos_exporter.hashing import compute_query_hash
+
+        payload = _payload("ndjson", "")
+        payload["query_hash"] = compute_query_hash(payload)
+        res = client.post("/internal/v1/exports", json=payload)
+        assert res.status_code == 200
+
+        metrics = client.get("/metrics")
+        assert metrics.status_code == 200
+        body = metrics.text
+        assert 'export_jobs_total{format="ndjson",state="ready"}' in body
+        assert "export_duration_seconds_count" in body
+        assert "export_items_total" in body
+        assert "http_requests_total" in body
+
+
 def test_request_id_propagates(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp, _app_client(monkeypatch, tmp) as client:
         res = client.get("/healthz", headers={"X-Request-ID": "upstream-req-42"})

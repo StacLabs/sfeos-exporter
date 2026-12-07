@@ -17,7 +17,16 @@ from datetime import UTC, datetime
 import orjson
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .metrics import (
+    HTTP_REQUEST_DURATION_SECONDS,
+    HTTP_REQUESTS_INPROGRESS,
+    HTTP_REQUESTS_TOTAL,
+    handler_label,
+)
+
 request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+
+_METRICS_SKIP_PATHS = frozenset({"/healthz", "/metrics"})
 
 _RECORD_ATTRS = set(logging.makeLogRecord({}).__dict__) | {
     "message",
@@ -118,12 +127,21 @@ class RequestLogMiddleware:
                 message.setdefault("headers", []).append((b"x-request-id", request_id.encode("latin-1")))
             await send(message)
 
+        inprogress = HTTP_REQUESTS_INPROGRESS.labels(scope["method"])
+        inprogress.inc()
         try:
             await self.app(scope, receive, send_wrapper)
         finally:
-            if scope["path"] != "/healthz":
+            inprogress.dec()
+            if scope["path"] not in _METRICS_SKIP_PATHS:
+                duration_s = time.perf_counter() - start
+                handler = handler_label(scope)
+                status = f"{status_code // 100}xx"
+                HTTP_REQUESTS_TOTAL.labels(scope["method"], handler, status).inc()
+                HTTP_REQUEST_DURATION_SECONDS.labels(scope["method"], handler).observe(duration_s)
+
+                duration_ms = round(duration_s * 1000, 1)
                 client = scope.get("client")
-                duration_ms = round((time.perf_counter() - start) * 1000, 1)
                 logging.getLogger("sfeos_exporter.access").info(
                     "%s %s -> %d (%.1fms)",
                     scope["method"],

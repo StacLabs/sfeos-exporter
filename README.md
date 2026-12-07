@@ -21,6 +21,7 @@ The following organizations have contributed time and/or funding to support the 
 - [Running with Docker Compose](#running-with-docker-compose)
 - [Security](#security)
 - [Logging](#logging)
+- [Metrics](#metrics)
 - [Architecture](#architecture)
 - [Integration sketch (SFEOS, stac-os-rs, stac-server)](#integration-sketch-sfeos-stac-os-rs-stac-server)
 
@@ -75,6 +76,23 @@ background jobs. Export lifecycle events include `query_hash`, `format`, `item_c
 
 Set `LOG_FORMAT=json` for single-line JSON records (`ts`, `level`, `logger`, `msg`,
 `request_id`, plus any extra fields and formatted exceptions) for log aggregation stacks.
+
+## Metrics
+
+`GET /metrics` exposes Prometheus text format. HTTP request metrics mirror SFEOS
+(`http_requests_total`, `http_request_duration_seconds`, `http_requests_inprogress`)
+labeled by method, route template, and status class — `/healthz` and `/metrics` are
+excluded. Exporter-specific metrics:
+
+- `export_jobs_total{format,state}` — jobs by terminal state (ready/failed/cancelled)
+- `export_duration_seconds{format}` — build duration histogram
+- `export_items_total{format}` — STAC items written
+- `export_file_size_bytes{format}` — output size histogram
+- `export_active_jobs{state}` — queued/running gauge
+
+Labels stay low-cardinality by design (`query_hash` is never a label). The registry is
+per-process — run a single uvicorn worker or configure `prometheus_client` multiprocess
+mode if scaling out.
 
 ## Architecture
 

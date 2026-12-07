@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and re-emitted through Python logging (`sfeos_exporter.duckdb` logger,
   `DUCKDB_LOG_LEVEL` to control verbosity), so GDAL/spatial diagnostics land in
   the same structured stream with the job's `query_hash` and `request_id`
+- `GET /metrics` Prometheus endpoint: SFEOS-compatible HTTP metrics
+  (`http_requests_total`, `http_request_duration_seconds`,
+  `http_requests_inprogress`) labeled by route template and status class, plus
+  exporter metrics — `export_jobs_total{format,state}`,
+  `export_duration_seconds`, `export_items_total`, `export_file_size_bytes`,
+  and an `export_active_jobs` queue gauge
 
 ## [0.2.0] - 2026-12-05
 

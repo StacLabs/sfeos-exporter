@@ -17,6 +17,13 @@ from .config import Settings
 from .db import DBClient
 from .hashing import compute_query_hash
 from .jobs import JobRegistry
+from .metrics import (
+    EXPORT_DURATION_SECONDS,
+    EXPORT_FILE_BYTES,
+    EXPORT_ITEMS_TOTAL,
+    EXPORT_JOBS_TOTAL,
+    metrics_response,
+)
 from .models import ErrorEnvelope, ExportJobStatus, ExportRequest
 from .observability import RequestLogMiddleware, configure_logging
 from .range_static import FILENAME_RE, serve_export_file
@@ -72,17 +79,24 @@ async def _run_export(
                     "duration_ms": round((time.perf_counter() - started) * 1000, 1),
                 },
             )
+            EXPORT_JOBS_TOTAL.labels(format=req.format, state="ready").inc()
+            EXPORT_DURATION_SECONDS.labels(format=req.format).observe(time.perf_counter() - started)
+            EXPORT_ITEMS_TOTAL.labels(format=req.format).inc(count)
+            EXPORT_FILE_BYTES.labels(format=req.format).observe(size)
         except asyncio.CancelledError:
             logger.warning("export %s cancelled", req.query_hash[:12], extra=log_extra)
+            EXPORT_JOBS_TOTAL.labels(format=req.format, state="cancelled").inc()
             with suppress(Exception):
                 await registry.set_failed(req.query_hash, "ExportCancelled", "Export task cancelled")
             raise
         except OSError as exc:
             code = "DiskFull" if exc.errno == errno.ENOSPC else "DiskWriteError"
             logger.exception("export %s failed: %s", req.query_hash[:12], code, extra=log_extra)
+            EXPORT_JOBS_TOTAL.labels(format=req.format, state="failed").inc()
             await registry.set_failed(req.query_hash, code, str(exc))
         except Exception as exc:
             logger.exception("export %s failed", req.query_hash[:12], extra=log_extra)
+            EXPORT_JOBS_TOTAL.labels(format=req.format, state="failed").inc()
             await registry.set_failed(req.query_hash, "ExportFailed", str(exc))
 
 
@@ -338,6 +352,10 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Not found")
         settings: Settings = app.state.settings
         return await serve_export_file(request, settings.export_dir, filename, settings.export_ttl_secs)
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        return metrics_response()
 
     return app
 

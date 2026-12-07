@@ -179,6 +179,16 @@ paths:
         "404": { description: Unknown or expired file }
         "416": { description: Range not satisfiable }
 
+  /metrics:
+    get:
+      summary: Prometheus metrics (text format)
+      operationId: metrics
+      responses:
+        "200":
+          description: Prometheus exposition format
+          content:
+            text/plain: {}
+
 components:
   schemas:
     ExportRequest:
