@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+### Added
+
+- Request-logging middleware: one access line per HTTP request (method, path,
+  status, duration, client host) with an `X-Request-ID` propagated from the
+  caller — sanitized to printable ASCII (max 128 chars, regenerated otherwise) —
+  or generated per request and echoed on the response; the same ID is attached
+  to every log record (including spawned export-job logs) via a `request_id`
+  context field
+- `LOG_LEVEL` and `LOG_FORMAT` settings; `LOG_FORMAT=json` emits single-line
+  JSON records (UTC ISO-8601 `ts`, `level`, `logger`, `msg`, `request_id`, all
+  `extra` fields, formatted exceptions) for log aggregation stacks. uvicorn's
+  loggers are routed through the same handler for a uniform format
+- Structured `extra` fields on export lifecycle logs (`query_hash`, `format`,
+  `estimated_items`, `item_count`, `file_size_bytes`, `duration_ms`) and on
+  queue-full/hash-mismatch warnings
+- DuckDB's internal log buffer is drained after each Parquet/FlatGeobuf build
+  and re-emitted through Python logging (`sfeos_exporter.duckdb` logger,
+  `DUCKDB_LOG_LEVEL` to control verbosity), so GDAL/spatial diagnostics land in
+  the same structured stream with the job's `query_hash` and `request_id`
+- `GET /metrics` Prometheus endpoint: SFEOS-compatible HTTP metrics
+  (`http_requests_total`, `http_request_duration_seconds`,
+  `http_requests_inprogress`) labeled by route template and status class, plus
+  exporter metrics — `export_jobs_total{format,state}`,
+  `export_duration_seconds{format,state}`, `export_items_total`,
+  `export_file_size_bytes`, and an `export_active_jobs` queue gauge
+- `db_request_duration_seconds{operation,status}` histogram around every
+  ES/OS call (count, open_pit, page_search, close_pit, detect_flavor) for
+  backend latency/error observability
+- `deploy/alerts.yaml` — example Prometheus alerting rules: instance down,
+  export failure rate, queue saturation, backend p95 latency and error rate
+
+### Changed
+
+- `export_duration_seconds` is now labeled by terminal state and observed on
+  failure/cancellation too, so slow failed builds are visible
+- `DUCKDB_LOG_LEVEL` now defaults to `WARN` — `INFO` captured DuckDB's QueryLog
+  and re-emitted every SQL statement per export
+- Cached (disk-hit) export statuses report the real `item_count`, persisted to a
+  `{hash}.{ext}.meta` sidecar at build time and swept with other stale artifacts
+
+### Fixed
+
+- `X-Request-ID` is now echoed on unhandled-exception 500 responses — the
+  middleware emits a minimal 500 before re-raising so the header is applied
+  before `ServerErrorMiddleware` logs the traceback
+- Removed a dead `validate_query_hash` call in the export route (pydantic's
+  `Field(pattern)` returns 422 before it could run) and a duplicate filename
+  check in the download route
+
 ## [0.2.0] - 2026-12-05
 
 ### Added
@@ -72,6 +123,7 @@ Initial release.
 - Dockerfile and `compose.yml` (exporter + single-node OpenSearch for local dev);
   container images published to `ghcr.io/staclabs/sfeos-exporter` on `v*` tags
 
-[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.2.0...HEAD
+[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/StacLabs/sfeos-exporter/releases/tag/v0.1.0

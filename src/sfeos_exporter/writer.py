@@ -16,6 +16,18 @@ from .config import Settings
 from .security import safe_export_path, validate_query_hash
 
 logger = logging.getLogger(__name__)
+duckdb_logger = logging.getLogger("sfeos_exporter.duckdb")
+
+_DUCKDB_LOG_LEVELS = {"TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL"}
+_DUCKDB_TO_PY_LEVEL = {
+    "TRACE": logging.DEBUG,
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARN": logging.WARNING,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "FATAL": logging.CRITICAL,
+}
 
 FORMAT_DETAILS = {
     "parquet": ("parquet", "application/vnd.apache.parquet"),
@@ -28,6 +40,9 @@ _ARTIFACT_SUFFIXES = {
     ".parquet",
     ".fgb",
     ".ndjson",
+    ".parquet.meta",
+    ".fgb.meta",
+    ".ndjson.meta",
     ".parquet.tmp",
     ".fgb.tmp",
     ".ndjson.tmp",
@@ -89,12 +104,19 @@ class ExportWriter:
         docs: AsyncIterator[dict],
     ) -> tuple[Path, int]:
         if fmt == "ndjson":
-            return await self._write_ndjson(query_hash, docs)
-        if fmt == "parquet":
-            return await self._write_parquet(query_hash, docs)
-        if fmt == "fgb":
-            return await self._write_fgb(query_hash, docs)
-        raise ValueError(f"Unsupported format: {fmt}")
+            out, count = await self._write_ndjson(query_hash, docs)
+        elif fmt == "parquet":
+            out, count = await self._write_parquet(query_hash, docs)
+        elif fmt == "fgb":
+            out, count = await self._write_fgb(query_hash, docs)
+        else:
+            raise ValueError(f"Unsupported format: {fmt}")
+        self._write_meta(out, count)
+        return out, count
+
+    @staticmethod
+    def _write_meta(out: Path, item_count: int) -> None:
+        out.with_name(out.name + ".meta").write_bytes(orjson.dumps({"item_count": item_count}))
 
     async def _write_ndjson(self, query_hash: str, docs: AsyncIterator[dict]) -> tuple[Path, int]:
         out = self.output_path(query_hash, "ndjson")
@@ -122,7 +144,7 @@ class ExportWriter:
                 count += 1
 
         try:
-            await asyncio.to_thread(self._build_parquet, stage, tmp)
+            await asyncio.to_thread(self._build_parquet, stage, tmp, query_hash)
             os.replace(tmp, out)
             return out, count
         finally:
@@ -139,6 +161,13 @@ class ExportWriter:
         duck_tmp = safe_export_path(self.settings.export_dir, ".duckdb_tmp")
         duck_tmp.mkdir(parents=True, exist_ok=True)
         con = duckdb.connect()
+        log_level = str(self.settings.duckdb_log_level).upper()
+        if log_level == "WARN":
+            log_level = "WARNING"
+        if log_level not in _DUCKDB_LOG_LEVELS:
+            log_level = "WARNING"
+        con.execute("SET enable_logging=true")
+        con.execute(f"SET logging_level='{log_level}'")
         try:
             con.execute("LOAD spatial")
         except duckdb.Error:
@@ -149,7 +178,26 @@ class ExportWriter:
         con.execute(f"SET temp_directory={self._sql_path(duck_tmp)}")
         return con
 
-    def _build_parquet(self, stage: Path, tmp: Path) -> None:
+    @staticmethod
+    def _drain_duckdb_logs(con: duckdb.DuckDBPyConnection, query_hash: str) -> None:
+        try:
+            rows = con.execute("SELECT timestamp, type, log_level, message FROM duckdb_logs()").fetchall()
+        except duckdb.Error:
+            return
+        for ts, log_type, log_level, message in rows:
+            duckdb_logger.log(
+                _DUCKDB_TO_PY_LEVEL.get(str(log_level).upper(), logging.INFO),
+                "duckdb %s: %s",
+                log_type or "log",
+                message,
+                extra={
+                    "query_hash": query_hash,
+                    "duckdb_log_type": str(log_type or ""),
+                    "duckdb_ts": str(ts),
+                },
+            )
+
+    def _build_parquet(self, stage: Path, tmp: Path, query_hash: str) -> None:
         tmp.parent.mkdir(parents=True, exist_ok=True)
         con = self._duckdb_connect()
         try:
@@ -167,6 +215,7 @@ class ExportWriter:
                 [stage.as_posix()],
             )
         finally:
+            self._drain_duckdb_logs(con, query_hash)
             con.close()
 
     async def _write_fgb(self, query_hash: str, docs: AsyncIterator[dict]) -> tuple[Path, int]:
@@ -181,7 +230,7 @@ class ExportWriter:
                 count += 1
 
         try:
-            await asyncio.to_thread(self._build_fgb, stage, tmp)
+            await asyncio.to_thread(self._build_fgb, stage, tmp, query_hash)
             if not tmp.is_file():
                 raise OSError("FGB build produced no output file")
             os.replace(tmp, out)
@@ -192,7 +241,7 @@ class ExportWriter:
             if tmp.is_file() and not out.exists():
                 tmp.unlink()
 
-    def _build_fgb(self, stage: Path, tmp: Path) -> None:
+    def _build_fgb(self, stage: Path, tmp: Path, query_hash: str) -> None:
         con = self._duckdb_connect()
         try:
             con.execute(
@@ -212,4 +261,5 @@ class ExportWriter:
                 [stage.as_posix()],
             )
         finally:
+            self._drain_duckdb_logs(con, query_hash)
             con.close()

@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from .metrics import EXPORT_ACTIVE_JOBS
 from .models import ErrorEnvelope, ExportJobStatus
 
 
@@ -19,6 +20,19 @@ class JobRegistry:
         self._lock = asyncio.Lock()
         self.semaphore = asyncio.Semaphore(max_concurrent)
         self.ttl_secs = ttl_secs
+        # Create the labeled gauge series up front so /metrics reports 0
+        # rather than omitting export_active_jobs when idle.
+        self._refresh_gauges()
+
+    def _refresh_gauges(self) -> None:
+        queued = running = 0
+        for job in self._jobs.values():
+            if job.status.state == "queued":
+                queued += 1
+            elif job.status.state == "running":
+                running += 1
+        EXPORT_ACTIVE_JOBS.labels(state="queued").set(queued)
+        EXPORT_ACTIVE_JOBS.labels(state="running").set(running)
 
     async def get(self, query_hash: str) -> Job | None:
         async with self._lock:
@@ -31,12 +45,14 @@ class JobRegistry:
                 return existing, False
             job = Job(status=status)
             self._jobs[status.query_hash] = job
+            self._refresh_gauges()
             return job, True
 
     async def set_running(self, query_hash: str) -> None:
         async with self._lock:
             job = self._jobs[query_hash]
             job.status.state = "running"
+            self._refresh_gauges()
 
     async def set_progress(self, query_hash: str, emitted: int, total: int) -> None:
         async with self._lock:
@@ -54,6 +70,7 @@ class JobRegistry:
             job.status.file_size_bytes = file_size_bytes
             job.status.expires_at = datetime.now(UTC) + timedelta(seconds=self.ttl_secs)
             job.done_event.set()
+            self._refresh_gauges()
 
     async def set_failed(self, query_hash: str, code: str, message: str) -> None:
         async with self._lock:
@@ -62,6 +79,7 @@ class JobRegistry:
             job.status.error = ErrorEnvelope(code=code, message=message)
             job.status.expires_at = datetime.now(UTC) + timedelta(seconds=self.ttl_secs)
             job.done_event.set()
+            self._refresh_gauges()
 
     async def active_hashes(self) -> set[str]:
         async with self._lock:
@@ -83,3 +101,5 @@ class JobRegistry:
             ]
             for key in expired:
                 del self._jobs[key]
+            if expired:
+                self._refresh_gauges()

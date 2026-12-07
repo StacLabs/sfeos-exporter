@@ -114,6 +114,10 @@ def test_export_and_range(monkeypatch, fmt):
 
             _verify_export(tmp, path.rsplit("/", 1)[-1], fmt)
 
+            repeat = client.post("/internal/v1/exports", json=payload)
+            assert repeat.status_code == 200
+            assert repeat.json()["item_count"] == 1
+
 
 @contextmanager
 def _app_client(monkeypatch, tmp: str):
@@ -180,6 +184,36 @@ def test_range_edge_cases(monkeypatch):
         ok_if_range = client.get(path, headers={"Range": "bytes=0-3", "If-Range": etag})
         assert ok_if_range.status_code == 206
         assert ok_if_range.content == full.content[:4]
+
+
+def test_metrics_endpoint(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp, _app_client(monkeypatch, tmp) as client:
+        from sfeos_exporter.hashing import compute_query_hash
+
+        payload = _payload("ndjson", "")
+        payload["query_hash"] = compute_query_hash(payload)
+        res = client.post("/internal/v1/exports", json=payload)
+        assert res.status_code == 200
+
+        metrics = client.get("/metrics")
+        assert metrics.status_code == 200
+        body = metrics.text
+        assert 'export_jobs_total{format="ndjson",state="ready"}' in body
+        assert "export_duration_seconds_count" in body
+        assert "export_items_total" in body
+        assert "http_requests_total" in body
+
+
+def test_request_id_propagates(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp, _app_client(monkeypatch, tmp) as client:
+        res = client.get("/healthz", headers={"X-Request-ID": "upstream-req-42"})
+        assert res.headers["x-request-id"] == "upstream-req-42"
+
+        generated = client.get("/healthz")
+        assert len(generated.headers["x-request-id"]) == 12
+
+        oversized = client.get("/healthz", headers={"X-Request-ID": "x" * 500})
+        assert len(oversized.headers["x-request-id"]) == 12
 
 
 def test_request_validation(monkeypatch):

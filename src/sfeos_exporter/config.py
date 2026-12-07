@@ -1,3 +1,7 @@
+import logging
+from typing import Literal
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,3 +28,15 @@ class Settings(BaseSettings):
 
     duckdb_threads: int = 2
     duckdb_memory_limit: str = "1GB"
+    duckdb_log_level: str = "WARNING"
+
+    log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"
+
+    @field_validator("log_level")
+    @classmethod
+    def _validate_log_level(cls, value: str) -> str:
+        level = value.upper()
+        if level not in logging.getLevelNamesMapping():
+            raise ValueError(f"invalid log level: {value!r}")
+        return level
