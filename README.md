@@ -84,10 +84,15 @@ Set `LOG_FORMAT=json` for single-line JSON records (`ts`, `level`, `logger`, `ms
 
 ## Metrics
 
-`GET /metrics` exposes Prometheus text format. HTTP request metrics mirror SFEOS
-(`http_requests_total`, `http_request_duration_seconds`, `http_requests_inprogress`)
-labeled by method, route template, and status class — `/healthz` and `/metrics` are
-excluded. Exporter-specific metrics:
+`GET /metrics` exposes Prometheus text format. HTTP request metrics mirror SFEOS's
+naming — `/healthz` and `/metrics` are excluded:
+
+- `http_requests_total{method,handler,status}` — `handler` is the route template,
+  `status` a class like `2xx`/`4xx`/`5xx`
+- `http_request_duration_seconds{method,handler}`
+- `http_requests_inprogress{method}`
+
+Exporter-specific metrics:
 
 - `export_jobs_total{format,state}` — jobs by terminal state (ready/failed/cancelled)
 - `export_duration_seconds{format,state}` — build duration histogram by terminal state

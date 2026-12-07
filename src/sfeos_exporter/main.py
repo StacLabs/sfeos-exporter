@@ -250,7 +250,12 @@ def create_app() -> FastAPI:
         else:
             queued = await registry.queued_or_running_count()
             if queued >= settings.export_max_queued:
-                logger.warning("job queue full (%d), rejecting %s", queued, req.query_hash[:12])
+                logger.warning(
+                    "job queue full (%d), rejecting %s",
+                    queued,
+                    req.query_hash[:12],
+                    extra={"query_hash": req.query_hash, "queued": queued, "limit": settings.export_max_queued},
+                )
                 response.headers["Retry-After"] = "15"
                 raise HTTPException(
                     status_code=503,
