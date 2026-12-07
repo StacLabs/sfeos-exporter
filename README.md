@@ -89,10 +89,15 @@ excluded. Exporter-specific metrics:
 - `export_items_total{format}` — STAC items written
 - `export_file_size_bytes{format}` — output size histogram
 - `export_active_jobs{state}` — queued/running gauge
+- `db_request_duration_seconds{operation,status}` — ES/OS request latency
+  (`count`, `open_pit`, `page_search`, `close_pit`, `detect_flavor`) and error rate
 
 Labels stay low-cardinality by design (`query_hash` is never a label). The registry is
 per-process — run a single uvicorn worker or configure `prometheus_client` multiprocess
 mode if scaling out.
+
+Example alerting rules (down-instance detection, export failure rate, queue saturation,
+backend latency/errors) ship in [`deploy/alerts.yaml`](deploy/alerts.yaml).
 
 ## Architecture
 

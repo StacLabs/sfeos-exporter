@@ -58,6 +58,13 @@ EXPORT_ACTIVE_JOBS = Gauge(
     ["state"],
 )
 
+DB_REQUEST_DURATION_SECONDS = Histogram(
+    "db_request_duration_seconds",
+    "Elasticsearch/OpenSearch request duration in seconds",
+    ["operation", "status"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60),
+)
+
 
 def handler_label(scope: Scope) -> str:
     """Resolve the matched route template (``/exports/{filename}``), or ``none``

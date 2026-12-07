@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exporter metrics — `export_jobs_total{format,state}`,
   `export_duration_seconds`, `export_items_total`, `export_file_size_bytes`,
   and an `export_active_jobs` queue gauge
+- `db_request_duration_seconds{operation,status}` histogram around every
+  ES/OS call (count, open_pit, page_search, close_pit, detect_flavor) for
+  backend latency/error observability
+- `deploy/alerts.yaml` — example Prometheus alerting rules: instance down,
+  export failure rate, queue saturation, backend p95 latency and error rate
 
 ## [0.2.0] - 2026-12-05
 

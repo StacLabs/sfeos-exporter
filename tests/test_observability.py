@@ -2,8 +2,11 @@ import logging
 import sys
 
 import orjson
+import pytest
+from prometheus_client import generate_latest
 
 from sfeos_exporter.config import Settings
+from sfeos_exporter.db import _timed_db
 from sfeos_exporter.observability import JsonFormatter
 from sfeos_exporter.writer import ExportWriter
 
@@ -48,3 +51,15 @@ def test_duckdb_logs_drain(caplog, tmp_path):
     assert any("hello from duckdb" in m for m in messages)
     record = next(r for r in caplog.records if "hello from duckdb" in r.getMessage())
     assert record.query_hash == "a" * 64
+
+
+def test_db_request_metric():
+    with _timed_db("count"):
+        pass
+
+    with pytest.raises(ValueError), _timed_db("count"):
+        raise ValueError("boom")
+
+    body = generate_latest().decode()
+    assert 'db_request_duration_seconds_count{operation="count",status="ok"}' in body
+    assert 'db_request_duration_seconds_count{operation="count",status="error"}' in body

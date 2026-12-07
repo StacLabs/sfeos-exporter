@@ -1,0 +1,51 @@
+# Example Prometheus alerting rules for sfeos-exporter.
+# Load as a rule group (rule_files in Prometheus) or convert to a
+# PrometheusRule CRD for the Prometheus Operator.
+groups:
+  - name: sfeos-exporter
+    rules:
+      - alert: SfeosExporterDown
+        expr: up{job="sfeos-exporter"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "sfeos-exporter is not scrapeable ({{ $labels.instance }})"
+
+      - alert: SfeosExporterHighFailureRate
+        expr: |
+          sum(rate(export_jobs_total{state="failed"}[15m]))
+            / sum(rate(export_jobs_total{state=~"ready|failed"}[15m])) > 0.2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 20% of export jobs failing over 15m ({{ $value | humanizePercentage }})"
+
+      - alert: SfeosExporterQueueSaturated
+        # export_max_queued defaults to 20 — alert when the queue is persistently near it
+        expr: export_active_jobs{state="queued"} > 15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Export queue persistently deep: {{ $value }} queued jobs on {{ $labels.instance }}"
+
+      - alert: SfeosExporterSlowBackend
+        # paging/count latency vs the DB — a symptom of cluster trouble, not exporter load
+        expr: |
+          histogram_quantile(0.95, sum(rate(db_request_duration_seconds_bucket{operation="page_search"}[15m])) by (le)) > 30
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 search_after page latency > 30s against ES/OpenSearch"
+
+      - alert: SfeosExporterBackendErrors
+        expr: |
+          sum(rate(db_request_duration_seconds_count{status="error"}[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sustained ES/OpenSearch request errors ({{ $value }}/s)"

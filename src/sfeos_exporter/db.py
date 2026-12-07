@@ -2,16 +2,32 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from enum import StrEnum
 from typing import Any
 
 import httpx
 
 from .config import Settings
+from .metrics import DB_REQUEST_DURATION_SECONDS
 from .models import ExportRequest
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _timed_db(operation: str) -> Iterator[None]:
+    start = time.perf_counter()
+    status = "ok"
+    try:
+        yield
+    except Exception:
+        status = "error"
+        raise
+    finally:
+        DB_REQUEST_DURATION_SECONDS.labels(operation=operation, status=status).observe(time.perf_counter() - start)
 
 
 class Flavor(StrEnum):
@@ -72,8 +88,9 @@ class DBClient:
         last_exc: httpx.HTTPError | None = None
         for attempt in range(1, attempts + 1):
             try:
-                resp = await self.client.get("/")
-                resp.raise_for_status()
+                with _timed_db("detect_flavor"):
+                    resp = await self.client.get("/")
+                    resp.raise_for_status()
             except httpx.HTTPError as exc:
                 last_exc = exc
                 logger.warning("DB probe failed (attempt %d/%d): %s", attempt, attempts, exc)
@@ -91,37 +108,40 @@ class DBClient:
 
     async def count(self, indices: list[str], query: dict[str, Any]) -> int:
         indices_csv = ",".join(indices)
-        resp = await self.client.post(f"/{indices_csv}/_count", json={"query": query})
-        resp.raise_for_status()
-        return int(resp.json().get("count", 0))
+        with _timed_db("count"):
+            resp = await self.client.post(f"/{indices_csv}/_count", json={"query": query})
+            resp.raise_for_status()
+            return int(resp.json().get("count", 0))
 
     async def open_pit(self, indices: list[str], keep_alive: str) -> str:
         indices_csv = ",".join(indices)
-        if self.flavor == Flavor.OPENSEARCH:
-            resp = await self.client.post(
-                f"/{indices_csv}/_search/point_in_time",
-                params={"keep_alive": keep_alive},
-            )
-            resp.raise_for_status()
-            return resp.json()["pit_id"]
+        with _timed_db("open_pit"):
+            if self.flavor == Flavor.OPENSEARCH:
+                resp = await self.client.post(
+                    f"/{indices_csv}/_search/point_in_time",
+                    params={"keep_alive": keep_alive},
+                )
+                resp.raise_for_status()
+                return resp.json()["pit_id"]
 
-        resp = await self.client.post(f"/{indices_csv}/_pit", params={"keep_alive": keep_alive})
-        resp.raise_for_status()
-        return resp.json()["id"]
+            resp = await self.client.post(f"/{indices_csv}/_pit", params={"keep_alive": keep_alive})
+            resp.raise_for_status()
+            return resp.json()["id"]
 
     async def close_pit(self, pit_id: str) -> None:
         try:
-            if self.flavor == Flavor.OPENSEARCH:
-                resp = await self.client.request(
-                    "DELETE",
-                    "/_search/point_in_time",
-                    json={"pit_id": [pit_id]},
-                )
-                if resp.status_code >= 400:
-                    await self.client.request("DELETE", "/_search/point_in_time", json={"id": pit_id})
-                return
+            with _timed_db("close_pit"):
+                if self.flavor == Flavor.OPENSEARCH:
+                    resp = await self.client.request(
+                        "DELETE",
+                        "/_search/point_in_time",
+                        json={"pit_id": [pit_id]},
+                    )
+                    if resp.status_code >= 400:
+                        await self.client.request("DELETE", "/_search/point_in_time", json={"id": pit_id})
+                    return
 
-            await self.client.request("DELETE", "/_pit", json={"id": pit_id})
+                await self.client.request("DELETE", "/_pit", json={"id": pit_id})
         except Exception:
             return
 
@@ -157,9 +177,10 @@ class DBClient:
         if search_after is not None:
             body["search_after"] = search_after
 
-        resp = await self.client.post("/_search", json=body)
-        resp.raise_for_status()
-        return resp.json()
+        with _timed_db("page_search"):
+            resp = await self.client.post("/_search", json=body)
+            resp.raise_for_status()
+            return resp.json()
 
     async def iterate_sources(self, req: ExportRequest, max_items: int) -> AsyncIterator[dict[str, Any]]:
         pit_id = await self.open_pit(req.indices, self.settings.export_pit_keep_alive)
