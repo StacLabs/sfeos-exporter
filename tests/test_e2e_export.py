@@ -1,12 +1,21 @@
+import copy
 import hashlib
+import json
+import math
+import re
 import tempfile
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import orjson
 import pytest
 from fastapi.testclient import TestClient
+from pyogrio.raw import read as read_fgb
+
+from sfeos_exporter.db import normalize_source
 
 SAMPLE_DOC = {
     "type": "Feature",
@@ -117,6 +126,241 @@ def test_export_and_range(monkeypatch, fmt):
             repeat = client.post("/internal/v1/exports", json=payload)
             assert repeat.status_code == 200
             assert repeat.json()["item_count"] == 1
+
+
+RICH_DOCS = [
+    {
+        "type": "Feature",
+        "stac_version": "1.0.0",
+        "id": "rich-1",
+        "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]]]},
+        "bbox": [0, 0, 4, 4],
+        "collection": "test-col",
+        "stac_extensions": ["https://stac-extensions.github.io/eo/v1.0.0/schema.json"],
+        "bbox_shape": {"type": "Polygon", "coordinates": [[[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]]]},
+        "properties": {
+            "datetime": "2026-01-01T12:34:56Z",
+            "start_datetime": "2026-01-01T00:00:00Z",
+            "title": "Test Item",
+            "eo:cloud_cover": 23.5,
+            "count": 7,
+            "flag": True,
+            "nested": {"a": 1, "b": "x", "deep": {"c": [1, 2, 3]}},
+            "tags": ["alpha", "beta"],
+            "bands": [{"name": "red", "center": 0.665}, {"name": "nir", "center": 0.842}],
+        },
+        "links": [
+            {"rel": "self", "href": "http://example/rich-1"},
+            {"rel": "collection", "href": "http://example/col"},
+            {"rel": "alternate", "href": "s3://bucket/rich-1.json", "type": "application/json"},
+        ],
+        "assets": {
+            "thumbnail": {
+                "href": "http://example/thumb.png",
+                "type": "image/png",
+                "roles": ["thumbnail"],
+                "file:size": 12345,
+            },
+        },
+    },
+    {
+        "type": "Feature",
+        "stac_version": "1.0.0",
+        "id": "rich-2",
+        "geometry": {"type": "Point", "coordinates": [1, 2]},
+        "bbox": [1, 2, 1, 2],
+        "collection": "test-col",
+        "properties": {"datetime": "2026-06-30T23:59:59Z"},
+        "links": [{"rel": "self", "href": "http://example/rich-2"}],
+        "assets": {},
+    },
+    {
+        "type": "Feature",
+        "stac_version": "1.0.0",
+        "id": "rich-3",
+        "geometry": None,
+        "bbox": None,
+        "collection": "test-col",
+        "properties": {"datetime": "2026-06-30T23:59:59Z"},
+        "links": [],
+        "assets": {},
+    },
+]
+
+_DT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}")
+
+
+def _canon(value):
+    """Normalize values for cross-format comparison: datetimes to UTC ISO
+    strings, None-valued dict keys dropped (parquet/fgb structs can't
+    distinguish absent from null)."""
+    if isinstance(value, dict):
+        return {k: _canon(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_canon(v) for v in value]
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC).isoformat()
+    if isinstance(value, str) and _DT_RE.match(value):
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return value
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC).isoformat()
+    return value
+
+
+def _flatten(prefix: str, value, out: dict) -> None:
+    """Flatten nested dicts into dotted leaf paths matching fgb columns.
+    Lists and scalars (incl. dicts inside lists) stay leaf values."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _flatten(f"{prefix}.{k}", v, out)
+    else:
+        out[prefix] = value
+
+
+def _scalar(value):
+    """Convert pyogrio's numpy values to native python (NaT/NaN -> None)."""
+    if isinstance(value, np.generic):
+        if value.dtype.kind == "M" and np.isnat(value):
+            return None
+        value = value.item()
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    if isinstance(value, bytes):
+        return value.decode()
+    return value
+
+
+def _maybe_json(value):
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped[:1] in ("[", "{"):
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError:
+                pass
+    return value
+
+
+def _verify_fidelity(file_path: str, fmt: str, expected_docs: list[dict]) -> None:
+    """Deep-compare exported file contents against the docs the writer was fed."""
+    expected = {d["id"]: _canon(d) for d in expected_docs}
+
+    if fmt == "ndjson":
+        actual = {}
+        for line in Path(file_path).read_bytes().splitlines():
+            doc = orjson.loads(line)
+            actual[doc["id"]] = _canon(doc)
+        assert actual == expected
+        return
+
+    con = duckdb.connect()
+    try:
+        con.execute("LOAD spatial")
+        if fmt == "parquet":
+            cols = [r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet('{file_path}')").fetchall()]
+            geom_col = "geometry"
+            select = f"ST_AsGeoJSON({geom_col}) AS {geom_col}, * EXCLUDE ({geom_col})"
+            rows = con.execute(f"SELECT {select} FROM read_parquet('{file_path}')").fetchall()
+            out_cols = [geom_col] + [c for c in cols if c != geom_col]
+            actual = {}
+            for row in rows:
+                doc = dict(zip(out_cols, row, strict=False))
+                doc[geom_col] = json.loads(doc[geom_col]) if doc[geom_col] is not None else None
+                actual[doc["id"]] = _canon(doc)
+            assert actual == expected
+        elif fmt == "fgb":
+            # duckdb ST_Read can't read FGB layers containing NULL geometries,
+            # so read with pyogrio (real GDAL consumer path) instead.
+            meta, _, geoms, field_arrays = read_fgb(file_path)
+            cols = list(meta["fields"])
+            actual_rows = [
+                dict(zip(["geom", *cols], [geoms[i]] + [_scalar(a[i]) for a in field_arrays], strict=False))
+                for i in range(len(geoms))
+            ]
+            assert {r["id"] for r in actual_rows} == set(expected)
+            for row in actual_rows:
+                doc = expected[row["id"]]
+                leaves: dict = {}
+                for key, value in doc.items():
+                    if key == "geometry":
+                        continue
+                    if key in ("assets", "links"):
+                        leaves[key] = value
+                        continue
+                    _flatten(key, value, leaves)
+                seen: set = set()
+                for col, value in row.items():
+                    if col == "geom":
+                        if value is None:
+                            assert doc.get("geometry") is None
+                            continue
+                        got_geom = con.execute(
+                            "SELECT ST_AsGeoJSON(ST_GeomFromWKB(?::BLOB))", [bytes(value)]
+                        ).fetchone()[0]
+                        assert _canon(json.loads(got_geom)) == _canon(doc.get("geometry"))
+                        continue
+                    path = {"assets_json": "assets", "links_json": "links"}.get(col, col)
+                    got = _maybe_json(value)
+                    if path in leaves:
+                        seen.add(path)
+                        assert _canon(got) == _canon(leaves[path]), f"{row['id']}:{path}"
+                    else:
+                        # layer-wide column absent from this doc must read back empty
+                        assert got in (None, "", [], {}), f"{row['id']}:{col} unexpectedly {got!r}"
+                missing = set(leaves) - seen
+                assert not missing, f"{row['id']}: fgb dropped leaves {missing}"
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("fmt", ["parquet", "fgb", "ndjson"])
+def test_export_round_trip_fidelity(monkeypatch, fmt):
+    """Every leaf of every doc must survive the export pipeline — modulo the
+    declared normalization strips and each format's documented reshaping."""
+    strips_root = ["bbox_shape"]
+    strips_rels = ["self", "root", "parent", "collection"]
+    expected = [normalize_source(copy.deepcopy(d), strips_root, strips_rels) for d in RICH_DOCS]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        monkeypatch.setenv("EXPORT_DIR", tmp)
+        monkeypatch.setenv("VERIFY_QUERY_HASH", "true")
+        monkeypatch.setenv("DB_FLAVOR", "elasticsearch")
+
+        from sfeos_exporter.hashing import compute_query_hash
+        from sfeos_exporter.main import create_app
+
+        app = create_app()
+        docs = iter(expected)
+
+        async def fake_count(indices, query):
+            return len(expected)
+
+        async def fake_iterate(req, max_items):
+            for doc in docs:
+                yield doc
+
+        with TestClient(app) as client:
+            app.state.db.count = fake_count
+            app.state.db.iterate_sources = fake_iterate
+
+            payload = _payload(fmt, "")
+            payload["normalization"]["strip_root_fields"] = strips_root
+            payload["normalization"]["strip_link_rels"] = strips_rels
+            payload["query_hash"] = compute_query_hash(payload)
+
+            res = client.post("/internal/v1/exports", json=payload)
+            assert res.status_code == 200
+            body = res.json()
+            assert body["state"] == "ready"
+            assert body["item_count"] == len(expected)
+
+            _verify_fidelity(str(Path(tmp) / body["download_path"].rsplit("/", 1)[-1]), fmt, expected)
 
 
 @contextmanager

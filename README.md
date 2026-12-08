@@ -23,6 +23,7 @@ The following organizations have contributed time and/or funding to support the 
 - [Logging](#logging)
 - [Metrics](#metrics)
 - [Architecture](#architecture)
+- [Format fidelity](#format-fidelity)
 - [Integration sketch (SFEOS, stac-os-rs, stac-server)](#integration-sketch-sfeos-stac-os-rs-stac-server)
 
 ## Quick start
@@ -125,10 +126,21 @@ STAC API ──POST /internal/v1/exports──▶ count preflight ──▶ queu
 
 - **Content-addressed jobs** — `compute_query_hash` canonicalizes the request payload (sorted keys, sorted-unique arrays, number normalization) into a SHA-256. Identical queries produce identical filenames, so repeated requests deduplicate through the `JobRegistry` singleflight and hit the on-disk freshness cache. `verify_query_hash` rejects payloads whose hash doesn't match.
 - **Backend read** — `DBClient` opens a point-in-time and pages with `search_after` in `export_batch_size` chunks, applying `_source` include/exclude filtering (STAC-required fields are always kept) while stripping configured root fields and link rels.
-- **DuckDB materialization** — for `parquet` and `fgb`, documents stream to a staged NDJSON file, then `COPY (SELECT * FROM read_ndjson_auto(...)) TO ...` runs in a worker thread via `asyncio.to_thread` so the event loop stays free. DuckDB infers the schema directly from JSON. `parquet` loads the `spatial` extension and converts GeoJSON geometry to a `GEOMETRY` column written with `GEOPARQUET_VERSION 'BOTH'` — the native Parquet `GEOMETRY` logical type plus GeoParquet v1 `geo` kv metadata — so both GeoParquet 1.x- and 2.0-aware readers can consume the files while `properties` stays a struct column. `fgb` writes through the GDAL driver with `ST_GeomFromGeoJSON`, a spatial index, `properties` flattened into typed columns, and `assets`/`links` serialized as JSON strings. `ndjson` skips DuckDB entirely — pure `orjson` streaming. Every format writes to `*.tmp` then `os.replace`, so downloads never observe a partial file. `duckdb_threads`, `duckdb_memory_limit`, and the spill directory (`export_dir/.duckdb_tmp`) are configurable.
+- **DuckDB materialization** — for `parquet` and `fgb`, documents stream to a staged NDJSON file, then `COPY (SELECT * FROM read_ndjson_auto(...)) TO ...` runs in a worker thread via `asyncio.to_thread` so the event loop stays free. DuckDB infers the schema directly from JSON. `parquet` loads the `spatial` extension and converts GeoJSON geometry to a `GEOMETRY` column written with `GEOPARQUET_VERSION 'BOTH'` — the native Parquet `GEOMETRY` logical type plus GeoParquet v1 `geo` kv metadata — so both GeoParquet 1.x- and 2.0-aware readers can consume the files while `properties` stays a struct column. `fgb` writes through the GDAL driver with `ST_GeomFromGeoJSON`, a spatial index (dropped when any item has `geometry: null`), `properties` flattened into typed columns, and `assets`/`links` serialized as JSON strings. `ndjson` skips DuckDB entirely — pure `orjson` streaming. See [Format fidelity](#format-fidelity) for per-format caveats. Every format writes to `*.tmp` then `os.replace`, so downloads never observe a partial file. `duckdb_threads`, `duckdb_memory_limit`, and the spill directory (`export_dir/.duckdb_tmp`) are configurable.
 - **Serving** — `GET /exports/{query_hash}.{ext}` supports HTTP `Range` requests (single- and multi-range, what GeoParquet/FlatGeobuf readers use to fetch row groups over HTTP), `ETag` conditional requests, and `Cache-Control` derived from the remaining TTL.
 - **Lifecycle** — a semaphore caps `export_max_concurrent` jobs; a 30s sweeper evicts expired registry entries and deletes stale export/`.tmp`/`.stage`/`.meta` artifacts older than `export_ttl_secs`, skipping files belonging to active jobs.
 - **Single process** — job deduplication (singleflight), the on-disk freshness cache, and the metrics registry are all in-process, so run **one uvicorn worker** (`--workers 1`, the default). Replicas behind a load balancer still work — content-addressed filenames make duplicate exports idempotent, just wasteful — but shared dedup, accurate queue gauges, and meaningful `/metrics` require one process or `prometheus_client` multiprocess mode.
+
+## Format fidelity
+
+Round-trip fidelity is pinned by `tests/test_e2e_export.py::test_export_round_trip_fidelity`, which deep-compares each format's file contents against the input documents leaf-by-leaf. Per format:
+
+- **`ndjson`** — verbatim `orjson` passthrough; lossless apart from the declared `normalization` strips.
+- **`parquet`** — DuckDB type-infers the staged NDJSON into typed columns and structs; nested `properties`, `assets`, `links`, arrays and scalars are preserved. Datetimes become `TIMESTAMP WITH TIME ZONE`, integers `BIGINT`, floats `DOUBLE`. Struct schemas are unified across the file, so keys absent from an item read back as `NULL` — absent and `null` are indistinguishable. `geometry: null` items are preserved.
+- **`fgb`** — GDAL flattens `properties` into dotted leaf columns (`properties.eo:cloud_cover`); lists and dicts nested inside `properties` are stored as JSON text, `assets`/`links` as `assets_json`/`links_json` text columns, and every row gains an `OGC_FID`. Columns are layer-wide, so keys absent from an item read back empty. Datetimes become naive `TIMESTAMP` (written/read as UTC).
+  - **`geometry: null`**: GDAL cannot build a spatial index over a layer containing null geometries, so when any item in the export has `geometry: null` the whole file is written with `SPATIAL_INDEX=NO` (a warning is logged) instead of failing the export.
+  - **Known limitation**: a `properties` key that is `null` in *every* exported item produces a `"NULL"`-typed column GDAL cannot map and fails the export. Avoid exporting collections whose items all carry a `null` property.
+  - Note: DuckDB's `ST_Read` cannot read FlatGeobuf layers containing null geometries (reader-side limitation); GDAL-based readers such as pyogrio/QGIS read them fine.
 
 ## Integration sketch (SFEOS, stac-os-rs, stac-server)
 

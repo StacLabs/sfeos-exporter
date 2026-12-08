@@ -244,6 +244,21 @@ class ExportWriter:
     def _build_fgb(self, stage: Path, tmp: Path, query_hash: str) -> None:
         con = self._duckdb_connect()
         try:
+            # GDAL cannot create a spatial index on a layer containing NULL
+            # geometries, so detect them up front and drop the index for the
+            # whole file rather than failing the export.
+            has_null_geom = (
+                con.execute(
+                    f"SELECT count(*) FROM read_ndjson_auto({self._sql_path(stage)}) WHERE geometry IS NULL"
+                ).fetchone()[0]
+                > 0
+            )
+            spatial_index = "NO" if has_null_geom else "YES"
+            if has_null_geom:
+                logger.warning(
+                    "export %s: NULL geometry present, writing FGB without spatial index",
+                    query_hash,
+                )
             con.execute(
                 f"""
                 COPY (
@@ -256,7 +271,7 @@ class ExportWriter:
                         * EXCLUDE (id, geometry, assets, links)
                     FROM read_ndjson_auto(?)
                 ) TO {self._sql_path(tmp)}
-                    WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX=YES')
+                    WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX={spatial_index}')
                 """,
                 [stage.as_posix()],
             )
