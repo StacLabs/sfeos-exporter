@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `test_export_round_trip_fidelity` — end-to-end round-trip test that
+  deep-compares every exported file's contents against the input documents
+  leaf-by-leaf for all three formats: exact document equality for `ndjson`,
+  struct/list/scalar equality for `parquet` (datetimes compared as instants,
+  `TIMESTAMP WITH TIME ZONE`), and a bidirectional leaf-column check for `fgb`
+  (flattened `properties.*` columns, `assets_json`/`links_json` text columns,
+  layer-wide empty columns for absent keys). The FlatGeobuf side reads through
+  pyogrio rather than DuckDB `ST_Read`, which cannot read layers containing
+  NULL geometries — the same GDAL path real consumers use. New dev dependency:
+  `pyogrio>=0.8.0`
+- `## Format fidelity` README section documenting per-format round-trip
+  guarantees and caveats
+
+### Fixed
+
+- FlatGeobuf exports no longer fail on items with `geometry: null` (legal
+  STAC): GDAL cannot build a spatial index over a layer containing null
+  geometries, so `_build_fgb` now detects them up front and writes the file
+  with `SPATIAL_INDEX=NO`, logging a warning, instead of erroring on
+  `ICreateFeature`. A known remaining limitation — a `properties` key that is
+  `null` in every exported item still fails the FGB build — is documented in
+  the README
+- `compose.yml` now also sets `DISABLE_SECURITY_PLUGIN: "true"` so pinning
+  `OPENSEARCH_VERSION` to a pre-2.12/2.x image actually disables the security
+  plugin (`plugins.security.disabled` alone is ignored there, leaving the dev
+  stack rejecting unauthenticated requests)
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

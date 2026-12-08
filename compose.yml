@@ -33,11 +33,15 @@ services:
     restart: unless-stopped
 
   opensearch:
-    image: opensearchproject/opensearch:2.19.1
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION:-3.5.0}
     environment:
       discovery.type: single-node
+      # plugins.security.disabled only works on OpenSearch >= 2.12 / 3.x;
+      # DISABLE_SECURITY_PLUGIN covers older 2.x images when pinning
+      # OPENSEARCH_VERSION, and is harmless on newer ones.
+      plugins.security.disabled: "true"
       DISABLE_SECURITY_PLUGIN: "true"
-      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      action.destructive_requires_name: "false"
       OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
       bootstrap.memory_lock: "true"
     ulimits:
