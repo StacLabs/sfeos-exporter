@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ICreateFeature`. A known remaining limitation — a `properties` key that is
   `null` in every exported item still fails the FGB build — is documented in
   the README
+- `compose.yml` now also sets `DISABLE_SECURITY_PLUGIN: "true"` so pinning
+  `OPENSEARCH_VERSION` to a pre-2.12/2.x image actually disables the security
+  plugin (`plugins.security.disabled` alone is ignored there, leaving the dev
+  stack rejecting unauthenticated requests)
 
 ## [0.3.0] - 2026-12-07
 
