@@ -41,9 +41,7 @@ class TestBuildSourceFilter:
     def test_excludes_only_sends_no_includes(self):
         """include=[] + exclude=[...] must not become an includes allow-list —
         that would drop collection, stac_extensions and any non-standard roots."""
-        out = DBClient(Settings())._build_source_filter(
-            _req(exclude=["properties.private_data", "bbox_shape"])
-        )
+        out = DBClient(Settings())._build_source_filter(_req(exclude=["properties.private_data", "bbox_shape"]))
         assert out == {"excludes": ["bbox_shape", "properties.private_data"]}
         assert "includes" not in out
 
@@ -63,9 +61,7 @@ class TestBuildSourceFilter:
         }
 
     def test_excluded_root_not_readded_by_required(self):
-        out = DBClient(Settings())._build_source_filter(
-            _req(include=["properties"], exclude=["assets"])
-        )
+        out = DBClient(Settings())._build_source_filter(_req(include=["properties"], exclude=["assets"]))
         assert "assets" not in out["includes"]
         assert out["excludes"] == ["assets"]
 
@@ -84,9 +80,7 @@ class TestBuildSourceFilter:
     def test_assets_star_includes_never_reach_engine(self):
         """include=["assets.thumb"] is applied client-side — the engine gets the
         assets root (via required) and filters nothing at that subpath."""
-        out = DBClient(Settings())._build_source_filter(
-            _req(include=["properties", "assets.thumbnail"])
-        )
+        out = DBClient(Settings())._build_source_filter(_req(include=["properties", "assets.thumbnail"]))
         assert "assets.thumbnail" not in out["includes"]
         assert "assets" in out["includes"]
 
@@ -242,12 +236,8 @@ class TestApplyAssetFields:
     def test_include_nested_and_merging_paths(self):
         doc = copy.deepcopy(DICT_ASSETS_DOC)
         doc["assets"]["internal"]["auth"] = {"s3": {"secret": "x"}, "public": 1}
-        out = apply_asset_fields(
-            doc, ["assets.internal.auth.s3", "assets.internal.href"], []
-        )
-        assert out["assets"] == {
-            "internal": {"auth": {"s3": {"secret": "x"}}, "href": "s3://private/data.tif"}
-        }
+        out = apply_asset_fields(doc, ["assets.internal.auth.s3", "assets.internal.href"], [])
+        assert out["assets"] == {"internal": {"auth": {"s3": {"secret": "x"}}, "href": "s3://private/data.tif"}}
 
     def test_include_list_elements(self):
         doc = {"assets": {"t": {"links": [{"href": "a", "rel": "r"}, {"other": 1}]}}}
@@ -261,9 +251,7 @@ class TestApplyAssetFields:
 
     def test_include_then_exclude_order(self):
         """Engine order: includes select first, excludes apply to the result."""
-        out = apply_asset_fields(
-            copy.deepcopy(DICT_ASSETS_DOC), ["assets.*"], ["assets.internal.href"]
-        )
+        out = apply_asset_fields(copy.deepcopy(DICT_ASSETS_DOC), ["assets.*"], ["assets.internal.href"])
         assert out["assets"]["internal"] == {"type": "image/tiff"}
         assert "href" in out["assets"]["thumbnail"]
 
