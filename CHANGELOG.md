@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request naming a nonexistent index returns `EmptyResultSet` instead of a
   backend 404, and a mix of existing and missing indices exports the
   existing ones
+- `compose.yml` OpenSearch no longer exits on startup
+  ([#12](https://github.com/StacLabs/sfeos-exporter/issues/12)): dropped
+  `plugins.security.disabled`, which the 3.x entrypoint maps to the same
+  setting as `DISABLE_SECURITY_PLUGIN` ("setting already set"); the env var
+  alone disables security on both 2.x and 3.x images
 
 ## [0.3.1] - 2026-12-09
 
