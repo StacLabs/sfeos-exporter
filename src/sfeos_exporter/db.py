@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
@@ -50,50 +51,141 @@ def normalize_source(
     return source
 
 
-def reshape_index_assets(
+def _wild_match(pattern: str, value: str) -> bool:
+    """Engine ``simpleMatch`` semantics — ``*`` is the only wildcard; ``?``
+    and ``[...]`` are literal characters."""
+    if "*" not in pattern:
+        return pattern == value
+    return re.fullmatch(re.escape(pattern).replace(r"\*", ".*"), value) is not None
+
+
+def _drop_nested(target: Any, segments: list[str]) -> None:
+    """Remove keys matching a dotted exclude path, ``*``-aware per segment,
+    recursing into dict and list-of-dict intermediates."""
+    if not isinstance(target, dict):
+        return
+    for key in [k for k in target if _wild_match(segments[0], k)]:
+        val = target[key]
+        if len(segments) == 1:
+            target.pop(key, None)
+        elif isinstance(val, dict):
+            _drop_nested(val, segments[1:])
+        elif isinstance(val, list):
+            for el in val:
+                _drop_nested(el, segments[1:])
+
+
+_MISSING: Any = object()
+
+
+def _select(src: Any, paths: list[list[str]]) -> Any:
+    """Keep only keys matching the dotted include paths — engine
+    ``_source.includes`` semantics: branches with no match are pruned and
+    list intermediates are traversed element-wise."""
+    if isinstance(src, dict):
+        out: dict[str, Any] = {}
+        for key, val in src.items():
+            if any(len(p) == 1 and _wild_match(p[0], key) for p in paths):
+                out[key] = val
+                continue
+            sub = [p[1:] for p in paths if len(p) > 1 and _wild_match(p[0], key)]
+            if sub:
+                sel = _select(val, sub)
+                if sel is not _MISSING:
+                    out[key] = sel
+        return out if out else _MISSING
+    if isinstance(src, list):
+        items = []
+        for el in src:
+            if isinstance(el, (dict, list)):
+                sel = _select(el, paths)
+                if sel is not _MISSING:
+                    items.append(sel)
+        return items if items else _MISSING
+    return _MISSING
+
+
+def apply_asset_fields(
     source: dict[str, Any],
+    included_fields: list[str],
     excluded_fields: list[str],
 ) -> dict[str, Any]:
-    """Rebuild STAC_INDEX_ASSETS array-form ``assets`` into the STAC dict shape.
+    """Apply ``assets.*`` include/exclude paths client-side, reshaping
+    ``STAC_INDEX_ASSETS`` array-form assets first when needed.
+
+    ``assets.*`` paths are never sent to the engine (see
+    ``_build_source_filter``): in array mode the engine would match keys
+    *inside* asset entries — ``assets.href`` would strip ``href`` from every
+    asset, ``assets.es_key`` would destroy the reshape key — instead of the
+    STAC meaning "asset named X". Applying them here gives identical
+    semantics in both index modes, in engine order (includes, then
+    excludes):
+
+    - ``assets.NAME`` / ``assets.thumb*`` selects or drops matching assets
+      (``*`` is the only wildcard, matching engine ``simpleMatch``)
+    - ``assets.NAME.FIELD`` selects or drops a field inside the asset;
+      dotted paths recurse (``assets.NAME.a.b``) and ``*`` matches any
+      asset (``assets.*.href``) or key
+    - ``assets.*`` (or ``assets``) drops the whole mapping
 
     With ``STAC_INDEX_ASSETS=true`` SFEOS stores assets as a list of objects
     carrying the asset name in ``es_key`` — only the API serializer reshapes
     them into ``{name: {...}}``, and the export path bypasses it. Array-form
-    assets are not valid STAC, so detection needs no protocol flag.
-
-    ``assets.*`` exclusions can't be applied at the engine either — the asset
-    name lives in a value, not a key — so ``excluded_fields`` paths rooted at
-    ``assets`` are applied here after the reshape: ``assets.NAME`` drops the
-    asset, ``assets.NAME.FIELD`` drops a field inside it, ``assets.*`` (or
-    ``assets``) drops the whole mapping.
+    assets are not valid STAC, so detection needs no protocol flag; the
+    entries are rebuilt first and field filters applied after.
     """
     assets = source.get("assets")
-    if not isinstance(assets, list):
+    if isinstance(assets, list):
+        rebuilt: dict[str, Any] = {}
+        for entry in assets:
+            if not isinstance(entry, dict):
+                logger.warning("Dropping non-object asset entry: %r", entry)
+                continue
+            name = entry.pop("es_key", None)
+            if not name:
+                logger.warning("Dropping STAC_INDEX_ASSETS entry missing es_key: %r", entry)
+                continue
+            rebuilt[name] = entry
+        source["assets"] = rebuilt
+        assets = rebuilt
+
+    if not isinstance(assets, dict):
         return source
 
-    asset_excludes = [p[len("assets.") :] for p in excluded_fields if p.startswith("assets.")]
-    if "assets" in excluded_fields or "*" in asset_excludes:
+    include_paths = [p[len("assets.") :] for p in included_fields if p.startswith("assets.")]
+    if include_paths:
+        whole = [p for p in include_paths if "." not in p]
+        selected: dict[str, Any] = {}
+        for name, entry in assets.items():
+            if any(_wild_match(p, name) for p in whole):
+                selected[name] = entry
+                continue
+            sub = [
+                p.partition(".")[2].split(".")
+                for p in include_paths
+                if "." in p and _wild_match(p.partition(".")[0], name)
+            ]
+            sel = _select(entry, sub) if sub else _MISSING
+            if sel is not _MISSING:
+                selected[name] = sel
+        source["assets"] = assets = selected
+
+    asset_paths = [p[len("assets.") :] for p in excluded_fields if p.startswith("assets.")]
+    if "assets" in excluded_fields or "*" in asset_paths:
         source.pop("assets", None)
         return source
 
-    drop_assets = {p for p in asset_excludes if "." not in p}
-    drop_fields = {}
-    for path in asset_excludes:
-        name, _, field = path.partition(".")
-        if field:
-            drop_fields.setdefault(name, set()).add(field)
+    name_patterns = [p for p in asset_paths if "." not in p]
+    for name in [n for n in assets if any(_wild_match(p, n) for p in name_patterns)]:
+        assets.pop(name, None)
 
-    rebuilt: dict[str, Any] = {}
-    for entry in assets:
-        if not isinstance(entry, dict):
+    for path in asset_paths:
+        name, _, rest = path.partition(".")
+        if not rest:
             continue
-        name = entry.pop("es_key", None)
-        if not name or name in drop_assets:
-            continue
-        for field in drop_fields.get(name, ()):
-            entry.pop(field, None)
-        rebuilt[name] = entry
-    source["assets"] = rebuilt
+        for matched in [n for n in assets if _wild_match(name, n)]:
+            _drop_nested(assets[matched], rest.split("."))
+
     return source
 
 
@@ -204,15 +296,19 @@ class DBClient:
             return
 
     def _build_source_filter(self, req: ExportRequest) -> dict[str, Any] | None:
-        includes = list(req.fields.include)
-        excludes = list(req.fields.exclude)
-        if not includes and not excludes:
+        # `assets.*` paths are applied client-side in apply_asset_fields —
+        # at the engine they would match keys inside asset entries, not asset
+        # names (array mode) — while bare `assets` stays a valid engine path.
+        includes = [i for i in req.fields.include if not i.startswith("assets.")]
+        excludes = [e for e in req.fields.exclude if not e.startswith("assets.")]
+        if not req.fields.include and not excludes:
             return None
 
         # With no explicit includes, send only excludes — an includes allow-list
         # would drop every root field not named (collection, stac_extensions,
-        # and any non-standard roots).
-        if not includes:
+        # and any non-standard roots). Includes consisting only of `assets.*`
+        # paths still get the required-roots allow-list (they stay include-mode).
+        if not req.fields.include:
             return {"excludes": sorted(set(excludes))}
 
         required = {
@@ -276,7 +372,7 @@ class DBClient:
                         req.normalization.strip_root_fields,
                         req.normalization.strip_link_rels,
                     )
-                    source = reshape_index_assets(source, req.fields.exclude)
+                    source = apply_asset_fields(source, req.fields.include, req.fields.exclude)
                     emitted += 1
                     yield source
                 search_after = hits[-1].get("sort")

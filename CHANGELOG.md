@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.2] - 2026-12-09
-
 ### Added
 
 - PyPI publishing: `publish.yml` releases `sfeos-exporter` wheels on `v*` tags
@@ -16,10 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pip installs run without uvicorn on the command line
 - `STAC_INDEX_ASSETS` support: when `assets` is stored as SFEOS's `es_key`
   array (not valid STAC — detected automatically, no protocol flag needed),
-  `reshape_index_assets` rebuilds the `{name: {...}}` dict during
-  normalization and applies `assets.*` exclusions there — those paths can't
-  match at the engine in array mode since the asset name lives in a value,
-  not a key
+  `apply_asset_fields` rebuilds the `{name: {...}}` dict during
+  normalization. All `assets.*` include/exclude paths are applied
+  client-side rather than sent to the engine — in array mode an engine
+  path like `assets.href` would strip `href` from every asset entry
+  instead of dropping an asset by name. Glob asset names
+  (`assets.thumb*`), per-asset fields (`assets.*.href`) and nested dotted
+  paths (`assets.NAME.a.b`) are supported, matching engine `simpleMatch`
+  semantics (`*` is the only wildcard)
 
 ### Fixed
 
@@ -181,8 +183,7 @@ Initial release.
 - Dockerfile and `compose.yml` (exporter + single-node OpenSearch for local dev);
   container images published to `ghcr.io/staclabs/sfeos-exporter` on `v*` tags
 
-[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.2...HEAD
-[0.3.2]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.1...v0.3.2
+[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.1...HEAD
 [0.3.1]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.1.0...v0.2.0
