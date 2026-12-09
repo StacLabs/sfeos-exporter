@@ -17,6 +17,7 @@ The following organizations have contributed time and/or funding to support the 
 ## Contents
 
 - [Quick start](#quick-start)
+- [Installing from PyPI](#installing-from-pypi)
 - [Development](#development)
 - [Running with Docker Compose](#running-with-docker-compose)
 - [Security](#security)
@@ -31,6 +32,25 @@ The following organizations have contributed time and/or funding to support the 
 ```bash
 uv sync
 uv run uvicorn sfeos_exporter.main:app --reload --port 8001
+```
+
+## Installing from PyPI
+
+```bash
+pip install sfeos-exporter
+sfeos-exporter   # serves on 0.0.0.0:8001 with a single worker
+```
+
+equivalent to `uvicorn sfeos_exporter.main:app --host 0.0.0.0 --port 8001`. Run a
+single process — job deduplication, the on-disk freshness cache, and `/metrics` are
+in-process (see [Architecture](#architecture)).
+
+The first `parquet`/`fgb` export downloads DuckDB's `spatial` extension, so a
+pip-installed deployment needs network egress on first use. For offline installs,
+pre-warm the extension cache:
+
+```bash
+python -c "import duckdb; con = duckdb.connect(); con.execute('INSTALL spatial; LOAD spatial;')"
 ```
 
 ## Development

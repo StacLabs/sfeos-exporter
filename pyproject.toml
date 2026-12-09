@@ -8,7 +8,15 @@ version = "0.3.1"
 description = "Standalone GeoParquet, FlatGeobuf, and NDJSON export worker for SFEOS and other OpenSearch/Elasticsearch STAC APIs"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+classifiers = [
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: GIS",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
@@ -19,6 +27,15 @@ dependencies = [
     "duckdb>=2.0.0",
     "prometheus-client>=0.21",
 ]
+
+[project.scripts]
+sfeos-exporter = "sfeos_exporter.main:main"
+
+[project.urls]
+Homepage = "https://github.com/StacLabs/stac-api-exporter"
+Repository = "https://github.com/StacLabs/stac-api-exporter"
+Issues = "https://github.com/StacLabs/stac-api-exporter/issues"
+Changelog = "https://github.com/StacLabs/stac-api-exporter/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [

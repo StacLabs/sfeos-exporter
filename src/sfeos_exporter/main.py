@@ -367,3 +367,9 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run("sfeos_exporter.main:app", host="0.0.0.0", port=8001, workers=1)
