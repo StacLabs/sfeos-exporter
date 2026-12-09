@@ -36,10 +36,9 @@ services:
     image: opensearchproject/opensearch:${OPENSEARCH_VERSION:-3.5.0}
     environment:
       discovery.type: single-node
-      # plugins.security.disabled only works on OpenSearch >= 2.12 / 3.x;
-      # DISABLE_SECURITY_PLUGIN covers older 2.x images when pinning
-      # OPENSEARCH_VERSION, and is harmless on newer ones.
-      plugins.security.disabled: "true"
+      # DISABLE_SECURITY_PLUGIN disables the security plugin on both 2.x and
+      # 3.x images; the 3.x entrypoint maps it to plugins.security.disabled, so
+      # setting that key here too makes the node exit ("setting already set").
       DISABLE_SECURITY_PLUGIN: "true"
       action.destructive_requires_name: "false"
       OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m

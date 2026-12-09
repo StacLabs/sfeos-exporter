@@ -7,15 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-09
+
 ### Added
 
-- `sfeos-exporter` console script for pip-installed deployments (uvicorn on
-  `0.0.0.0:8001`, single worker), plus PyPI project URLs and classifiers
+- PyPI publishing: `publish.yml` releases `sfeos-exporter` wheels on `v*` tags
+  or workflow_dispatch, and a `sfeos-exporter` console script entry point so
+  pip installs run without uvicorn on the command line
+- `STAC_INDEX_ASSETS` support: when `assets` is stored as SFEOS's `es_key`
+  array (not valid STAC — detected automatically, no protocol flag needed),
+  `apply_asset_fields` rebuilds the `{name: {...}}` dict during
+  normalization. All `assets.*` include/exclude paths are applied
+  client-side rather than sent to the engine — in array mode an engine
+  path like `assets.href` would strip `href` from every asset entry
+  instead of dropping an asset by name. Glob asset names
+  (`assets.thumb*`), per-asset fields (`assets.*.href`) and nested dotted
+  paths (`assets.NAME.a.b`) are supported, matching engine `simpleMatch`
+  semantics (`*` is the only wildcard)
 
 ### Fixed
 
-- `sfeos_exporter.__version__` is now read from installed package metadata — the
-  hardcoded value had drifted to `0.3.0` in the 0.3.1 release
+- `fields.exclude` no longer drops `collection`, `stac_extensions` and other
+  root fields ([#10](https://github.com/StacLabs/sfeos-exporter/issues/10)):
+  with no explicit `fields.include`, `_source` now sends only `excludes`
+  instead of an includes allow-list. When `include` is given, the
+  required-roots union now also keeps `collection` and `stac_extensions`
+- Missing indices no longer fail exports
+  ([#11](https://github.com/StacLabs/sfeos-exporter/issues/11)): `_count` and
+  PIT open pass `ignore_unavailable=true`, matching `_search` semantics — a
+  request naming a nonexistent index returns `EmptyResultSet` instead of a
+  backend 404, and a mix of existing and missing indices exports the
+  existing ones
+- FGB and GeoParquet exports no longer fail when `fields.exclude` (or
+  `normalization.strip_root_fields`) removes `id`, `geometry`, `assets` or
+  `links` ([#13](https://github.com/StacLabs/sfeos-exporter/issues/13)): the
+  writer now binds only columns actually present in the staged NDJSON — a
+  `Binder Error` used to surface as `ExportFailed`/502. Geometry-less FGB
+  exports write attribute-only layers with no spatial index
+- `compose.yml` OpenSearch no longer exits on startup
+  ([#12](https://github.com/StacLabs/sfeos-exporter/issues/12)): dropped
+  `plugins.security.disabled`, which the 3.x entrypoint maps to the same
+  setting as `DISABLE_SECURITY_PLUGIN` ("setting already set"); the env var
+  alone disables security on both 2.x and 3.x images
 
 ## [0.3.1] - 2026-12-09
 
@@ -166,7 +199,8 @@ Initial release.
 - Dockerfile and `compose.yml` (exporter + single-node OpenSearch for local dev);
   container images published to `ghcr.io/staclabs/sfeos-exporter` on `v*` tags
 
-[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.1...HEAD
+[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.1.0...v0.2.0
