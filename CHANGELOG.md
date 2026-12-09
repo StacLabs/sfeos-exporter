@@ -32,10 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no explicit `fields.include`, `_source` now sends only `excludes`
   instead of an includes allow-list. When `include` is given, the
   required-roots union now also keeps `collection` and `stac_extensions`
-- Missing indices no longer fail exports: `_count` and PIT open pass
-  `ignore_unavailable=true`, matching `_search` semantics — a request naming
-  a nonexistent index returns `EmptyResultSet` instead of a backend 404, and
-  a mix of existing and missing indices exports the existing ones
+- Missing indices no longer fail exports
+  ([#11](https://github.com/StacLabs/sfeos-exporter/issues/11)): `_count` and
+  PIT open pass `ignore_unavailable=true`, matching `_search` semantics — a
+  request naming a nonexistent index returns `EmptyResultSet` instead of a
+  backend 404, and a mix of existing and missing indices exports the
+  existing ones
 
 ## [0.3.1] - 2026-12-09
 
