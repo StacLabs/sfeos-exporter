@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-09
+
 ### Added
 
 - PyPI publishing: `publish.yml` releases `sfeos-exporter` wheels on `v*` tags
@@ -26,8 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `fields.exclude` no longer drops `collection`, `stac_extensions` and other
-  root fields: with no explicit `fields.include`, `_source` now sends only
-  `excludes` instead of an includes allow-list. When `include` is given, the
+  root fields ([#10](https://github.com/StacLabs/sfeos-exporter/issues/10)):
+  with no explicit `fields.include`, `_source` now sends only `excludes`
+  instead of an includes allow-list. When `include` is given, the
   required-roots union now also keeps `collection` and `stac_extensions`
 - Missing indices no longer fail exports: `_count` and PIT open pass
   `ignore_unavailable=true`, matching `_search` semantics — a request naming
@@ -183,7 +186,8 @@ Initial release.
 - Dockerfile and `compose.yml` (exporter + single-node OpenSearch for local dev);
   container images published to `ghcr.io/staclabs/sfeos-exporter` on `v*` tags
 
-[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.1...HEAD
+[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.1.0...v0.2.0
