@@ -197,17 +197,31 @@ class ExportWriter:
                 },
             )
 
+    def _stage_columns(self, con: duckdb.DuckDBPyConnection, stage: Path) -> set[str]:
+        """Columns actually present in the staged NDJSON — fields.exclude and
+        normalization can drop id/geometry/assets/links entirely."""
+        return {
+            d[0] for d in con.execute(f"SELECT * FROM read_ndjson_auto({self._sql_path(stage)}) LIMIT 0").description
+        }
+
     def _build_parquet(self, stage: Path, tmp: Path, query_hash: str) -> None:
         tmp.parent.mkdir(parents=True, exist_ok=True)
         con = self._duckdb_connect()
         try:
+            cols = self._stage_columns(con, stage)
+            select = (
+                [
+                    "CASE WHEN geometry IS NULL THEN NULL ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry",
+                    "* EXCLUDE (geometry)",
+                ]
+                if "geometry" in cols
+                else ["*"]
+            )
             con.execute(
                 f"""
                 COPY (
                     SELECT
-                        CASE WHEN geometry IS NULL THEN NULL
-                            ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry,
-                        * EXCLUDE (geometry)
+                        {", ".join(select)}
                     FROM read_ndjson_auto(?)
                 ) TO {self._sql_path(tmp)}
                     (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000, GEOPARQUET_VERSION 'BOTH')
@@ -244,31 +258,50 @@ class ExportWriter:
     def _build_fgb(self, stage: Path, tmp: Path, query_hash: str) -> None:
         con = self._duckdb_connect()
         try:
+            cols = self._stage_columns(con, stage)
+
             # GDAL cannot create a spatial index on a layer containing NULL
-            # geometries, so detect them up front and drop the index for the
-            # whole file rather than failing the export.
-            has_null_geom = (
-                con.execute(
+            # geometries — nor on a layer with no geometry column at all —
+            # so detect either up front and drop the index for the whole
+            # file rather than failing the export.
+            missing_or_null_geom = (
+                "geometry" not in cols
+                or con.execute(
                     f"SELECT count(*) FROM read_ndjson_auto({self._sql_path(stage)}) WHERE geometry IS NULL"
                 ).fetchone()[0]
                 > 0
             )
-            spatial_index = "NO" if has_null_geom else "YES"
-            if has_null_geom:
+            spatial_index = "NO" if missing_or_null_geom else "YES"
+            if missing_or_null_geom and "geometry" in cols:
                 logger.warning(
                     "export %s: NULL geometry present, writing FGB without spatial index",
                     query_hash,
                 )
+
+            # fields.exclude/normalization can leave id/geometry/assets/links
+            # out of the stage entirely — reference only columns that exist
+            # so the projection binds.
+            projections = []
+            consumed = []
+            if "id" in cols:
+                projections.append("id")
+                consumed.append("id")
+            if "geometry" in cols:
+                projections.append(
+                    "CASE WHEN geometry IS NULL THEN NULL ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry"
+                )
+                consumed.append("geometry")
+            for col in ("assets", "links"):
+                if col in cols:
+                    projections.append(f"to_json({col}) AS {col}_json")
+                    consumed.append(col)
+            star = "*" if not consumed else f"* EXCLUDE ({', '.join(consumed)})"
+
             con.execute(
                 f"""
                 COPY (
                     SELECT
-                        id,
-                        CASE WHEN geometry IS NULL THEN NULL
-                            ELSE ST_GeomFromGeoJSON(to_json(geometry)) END AS geometry,
-                        to_json(assets) AS assets_json,
-                        to_json(links) AS links_json,
-                        * EXCLUDE (id, geometry, assets, links)
+                        {", ".join([*projections, star])}
                     FROM read_ndjson_auto(?)
                 ) TO {self._sql_path(tmp)}
                     WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX={spatial_index}')
