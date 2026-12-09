@@ -1,7 +1,7 @@
 import logging
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,7 +14,8 @@ class Settings(BaseSettings):
     db_api_key: str | None = None
     db_verify_certs: bool = True
     db_ca_certs: str | None = None
-    db_flavor: str = "auto"
+    # DB_FLAVOR is canonical; BACKEND is accepted for SFEOS env-block parity.
+    db_flavor: str = Field("auto", validation_alias=AliasChoices("DB_FLAVOR", "BACKEND"))
 
     export_dir: str = "/data/exports"
     export_max_items: int = 500000

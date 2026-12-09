@@ -4,7 +4,7 @@ services:
     image: sfeos-exporter:latest
     environment:
       DB_URL: http://opensearch:9200
-      DB_FLAVOR: auto
+      DB_FLAVOR: auto  # elasticsearch|opensearch|auto; BACKEND accepted as an alias (SFEOS parity)
       DB_USERNAME: ${DB_USERNAME:-}
       DB_PASSWORD: ${DB_PASSWORD:-}
       DB_API_KEY: ${DB_API_KEY:-}

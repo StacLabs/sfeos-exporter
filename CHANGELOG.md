@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pyogrio>=0.8.0`
 - `## Format fidelity` README section documenting per-format round-trip
   guarantees and caveats
+- `BACKEND` is accepted as an alias for `DB_FLAVOR` (`elasticsearch` /
+  `opensearch` / `auto`), matching the env name SFEOS uses for the same setting
 
 ### Fixed
 
