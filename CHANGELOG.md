@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `sfeos-exporter` console script for pip-installed deployments (uvicorn on
+  `0.0.0.0:8001`, single worker), plus PyPI project URLs and classifiers
+
+### Fixed
+
+- `sfeos_exporter.__version__` is now read from installed package metadata — the
+  hardcoded value had drifted to `0.3.0` in the 0.3.1 release
+
 ## [0.3.1] - 2026-12-09
 
 ### Added
