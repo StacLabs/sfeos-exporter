@@ -7,15 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-09
+
 ### Added
 
-- `sfeos-exporter` console script for pip-installed deployments (uvicorn on
-  `0.0.0.0:8001`, single worker), plus PyPI project URLs and classifiers
+- PyPI publishing: `publish.yml` releases `sfeos-exporter` wheels on `v*` tags
+  or workflow_dispatch, and a `sfeos-exporter` console script entry point so
+  pip installs run without uvicorn on the command line
+- `STAC_INDEX_ASSETS` support: when `assets` is stored as SFEOS's `es_key`
+  array (not valid STAC — detected automatically, no protocol flag needed),
+  `reshape_index_assets` rebuilds the `{name: {...}}` dict during
+  normalization and applies `assets.*` exclusions there — those paths can't
+  match at the engine in array mode since the asset name lives in a value,
+  not a key
 
 ### Fixed
 
-- `sfeos_exporter.__version__` is now read from installed package metadata — the
-  hardcoded value had drifted to `0.3.0` in the 0.3.1 release
+- `fields.exclude` no longer drops `collection`, `stac_extensions` and other
+  root fields: with no explicit `fields.include`, `_source` now sends only
+  `excludes` instead of an includes allow-list. When `include` is given, the
+  required-roots union now also keeps `collection` and `stac_extensions`
+- Missing indices no longer fail exports: `_count` and PIT open pass
+  `ignore_unavailable=true`, matching `_search` semantics — a request naming
+  a nonexistent index returns `EmptyResultSet` instead of a backend 404, and
+  a mix of existing and missing indices exports the existing ones
 
 ## [0.3.1] - 2026-12-09
 
@@ -166,7 +181,8 @@ Initial release.
 - Dockerfile and `compose.yml` (exporter + single-node OpenSearch for local dev);
   container images published to `ghcr.io/staclabs/sfeos-exporter` on `v*` tags
 
-[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.1...HEAD
+[unreleased]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/StacLabs/sfeos-exporter/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/StacLabs/sfeos-exporter/compare/v0.1.0...v0.2.0

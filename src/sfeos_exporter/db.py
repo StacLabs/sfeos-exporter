@@ -50,6 +50,53 @@ def normalize_source(
     return source
 
 
+def reshape_index_assets(
+    source: dict[str, Any],
+    excluded_fields: list[str],
+) -> dict[str, Any]:
+    """Rebuild STAC_INDEX_ASSETS array-form ``assets`` into the STAC dict shape.
+
+    With ``STAC_INDEX_ASSETS=true`` SFEOS stores assets as a list of objects
+    carrying the asset name in ``es_key`` — only the API serializer reshapes
+    them into ``{name: {...}}``, and the export path bypasses it. Array-form
+    assets are not valid STAC, so detection needs no protocol flag.
+
+    ``assets.*`` exclusions can't be applied at the engine either — the asset
+    name lives in a value, not a key — so ``excluded_fields`` paths rooted at
+    ``assets`` are applied here after the reshape: ``assets.NAME`` drops the
+    asset, ``assets.NAME.FIELD`` drops a field inside it, ``assets.*`` (or
+    ``assets``) drops the whole mapping.
+    """
+    assets = source.get("assets")
+    if not isinstance(assets, list):
+        return source
+
+    asset_excludes = [p[len("assets.") :] for p in excluded_fields if p.startswith("assets.")]
+    if "assets" in excluded_fields or "*" in asset_excludes:
+        source.pop("assets", None)
+        return source
+
+    drop_assets = {p for p in asset_excludes if "." not in p}
+    drop_fields = {}
+    for path in asset_excludes:
+        name, _, field = path.partition(".")
+        if field:
+            drop_fields.setdefault(name, set()).add(field)
+
+    rebuilt: dict[str, Any] = {}
+    for entry in assets:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.pop("es_key", None)
+        if not name or name in drop_assets:
+            continue
+        for field in drop_fields.get(name, ()):
+            entry.pop(field, None)
+        rebuilt[name] = entry
+    source["assets"] = rebuilt
+    return source
+
+
 class DBClient:
     def __init__(self, settings: Settings):
         headers: dict[str, str] = {}
@@ -109,22 +156,30 @@ class DBClient:
     async def count(self, indices: list[str], query: dict[str, Any]) -> int:
         indices_csv = ",".join(indices)
         with _timed_db("count"):
-            resp = await self.client.post(f"/{indices_csv}/_count", json={"query": query})
+            # ignore_unavailable: aliases resolve per-collection regardless of
+            # existence, so a missing index must not fail the preflight —
+            # matching _search semantics (and yielding count=0 when all are gone).
+            resp = await self.client.post(
+                f"/{indices_csv}/_count",
+                json={"query": query},
+                params={"ignore_unavailable": "true"},
+            )
             resp.raise_for_status()
             return int(resp.json().get("count", 0))
 
     async def open_pit(self, indices: list[str], keep_alive: str) -> str:
         indices_csv = ",".join(indices)
+        params = {"keep_alive": keep_alive, "ignore_unavailable": "true"}
         with _timed_db("open_pit"):
             if self.flavor == Flavor.OPENSEARCH:
                 resp = await self.client.post(
                     f"/{indices_csv}/_search/point_in_time",
-                    params={"keep_alive": keep_alive},
+                    params=params,
                 )
                 resp.raise_for_status()
                 return resp.json()["pit_id"]
 
-            resp = await self.client.post(f"/{indices_csv}/_pit", params={"keep_alive": keep_alive})
+            resp = await self.client.post(f"/{indices_csv}/_pit", params=params)
             resp.raise_for_status()
             return resp.json()["id"]
 
@@ -154,9 +209,25 @@ class DBClient:
         if not includes and not excludes:
             return None
 
-        required = {"type", "stac_version", "id", "geometry", "bbox", "properties", "links", "assets"}
-        excluded = set(excludes)
-        required -= excluded
+        # With no explicit includes, send only excludes — an includes allow-list
+        # would drop every root field not named (collection, stac_extensions,
+        # and any non-standard roots).
+        if not includes:
+            return {"excludes": sorted(set(excludes))}
+
+        required = {
+            "type",
+            "stac_version",
+            "stac_extensions",
+            "id",
+            "collection",
+            "geometry",
+            "bbox",
+            "properties",
+            "links",
+            "assets",
+        }
+        required -= set(excludes)
         includes = sorted(set(includes).union(required))
         excludes = sorted(set(excludes))
         return {"includes": includes, "excludes": excludes}
@@ -205,6 +276,7 @@ class DBClient:
                         req.normalization.strip_root_fields,
                         req.normalization.strip_link_rels,
                     )
+                    source = reshape_index_assets(source, req.fields.exclude)
                     emitted += 1
                     yield source
                 search_after = hits[-1].get("sort")
